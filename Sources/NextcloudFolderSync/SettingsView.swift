@@ -56,6 +56,8 @@ struct SettingsView: View {
             }
 
             Section {
+                Toggle("Apply deletions without asking", isOn: $state.autoApplyDeletions)
+                    .help("Also when a folder is emptied completely or most files are deleted at once. Nextcloud keeps deleted files in its trash bin; files removed on this Mac because a Nextcloud folder was emptied go to the macOS Trash.")
                 Toggle("Start automatically at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { value in state.setLaunchAtLogin(value) }
                 Button("Show logs") { NSWorkspace.shared.open(SyncLog.dir) }

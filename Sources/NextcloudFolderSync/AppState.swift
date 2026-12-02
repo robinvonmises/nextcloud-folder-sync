@@ -75,6 +75,13 @@ final class AppState: ObservableObject {
     @Published private(set) var emptySide: [UUID: Bool] = [:]
     private var applyEmptyNext: Set<UUID> = []
 
+    /// Apply large deletions and emptied folders without asking.
+    /// Everything stays recoverable: Nextcloud keeps a trash bin, and local
+    /// files of an emptied folder go to the macOS Trash.
+    @Published var autoApplyDeletions: Bool {
+        didSet { defaults.set(autoApplyDeletions, forKey: "autoApplyDeletions") }
+    }
+
     private let defaults = UserDefaults.standard
     private var password: String?
     private var running: Set<UUID> = []
@@ -101,6 +108,7 @@ final class AppState: ObservableObject {
             pairs = []
         }
         password = Keychain.password
+        autoApplyDeletions = defaults.object(forKey: "autoApplyDeletions") as? Bool ?? true
         watcher.onChange = { [weak self] paths in
             Task { @MainActor in self?.handleLocalChanges(paths) }
         }
@@ -320,8 +328,8 @@ final class AppState: ObservableObject {
                           davURL: base.absoluteString,
                           user: username,
                           password: pw,
-                          force: forceNext.remove(id) != nil)
-        job.applyEmpty = applyEmptyNext.remove(id) != nil
+                          force: forceNext.remove(id) != nil || autoApplyDeletions)
+        job.applyEmpty = applyEmptyNext.remove(id) != nil || autoApplyDeletions
         Task {
             let result = await Task.detached(priority: .utility) { job.run() }.value
             self.finish(id, result)
