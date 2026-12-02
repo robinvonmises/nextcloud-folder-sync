@@ -39,8 +39,20 @@ jobs:
             echo "Newer commit $HEAD_SHA exists on main – skipping release."
             exit 0
           fi
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          NOTES="Open the DMG and drag the app to Applications. First install: System Settings → Privacy & Security → Open Anyway. Installed apps update themselves."
+
+          # Permanent release per version (first build of that version).
+          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release create "v$VERSION" dist/NextcloudFolderSync.dmg \
+              --target "$GITHUB_SHA" --latest=false \
+              --title "Nextcloud Folder Sync $VERSION" \
+              --notes "$NOTES"
+          fi
+
+          # Rolling "latest" release – the in-app updater reads the build number from its title.
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest dist/NextcloudFolderSync.dmg \
-            --target "$GITHUB_SHA" \
-            --title "Nextcloud Folder Sync (Build ${{ github.run_number }})" \
-            --notes "Automatic build of ${GITHUB_SHA::7}. Open the DMG and drag the app to Applications. First launch: System Settings → Privacy & Security → Open Anyway."
+            --target "$GITHUB_SHA" --latest \
+            --title "Nextcloud Folder Sync $VERSION (Build ${{ github.run_number }})" \
+            --notes "Build ${{ github.run_number }} of ${GITHUB_SHA::7}. $NOTES"
