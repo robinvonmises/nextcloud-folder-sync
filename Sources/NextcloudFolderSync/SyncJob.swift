@@ -1,0 +1,194 @@
+import Foundation
+
+enum SyncResult {
+    case success
+    case failure(String, needsForce: Bool)
+}
+
+/// One run of `rclone bisync` for one folder pair. Runs off the main thread.
+struct SyncJob {
+    let pair: SyncPair
+    let davURL: String
+    let user: String
+    let password: String
+    let force: Bool
+
+    static var rclonePath: String {
+        Bundle.main.path(forResource: "rclone", ofType: nil) ?? "/opt/homebrew/bin/rclone"
+    }
+
+    static var supportDir: URL {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NextcloudFolderSync", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// Empty config file so rclone never touches a user's own rclone.conf.
+    static var configFile: String {
+        let url = supportDir.appendingPathComponent("rclone.conf")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: Data())
+        }
+        return url.path
+    }
+
+    func run() -> SyncResult {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: pair.localPath, isDirectory: &isDir), isDir.boolValue else {
+            return .failure("Lokaler Ordner nicht gefunden", needsForce: false)
+        }
+        guard let obscured = Self.obscure(password) else {
+            return .failure("Interner Fehler: rclone startet nicht", needsForce: false)
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        env["RCLONE_CONFIG"] = Self.configFile
+        env["RCLONE_CONFIG_NC_TYPE"] = "webdav"
+        env["RCLONE_CONFIG_NC_URL"] = davURL
+        env["RCLONE_CONFIG_NC_VENDOR"] = "nextcloud"
+        env["RCLONE_CONFIG_NC_USER"] = user
+        env["RCLONE_CONFIG_NC_PASS"] = obscured
+
+        let remote = "nc:" + pair.remotePath
+        var log = ""
+
+        if !pair.initialized {
+            let (code, out) = Self.rclone(["mkdir", remote], env: env)
+            log += out
+            if code != 0 {
+                SyncLog.write(log, pair: pair)
+                return .failure(Self.summarize(out), needsForce: false)
+            }
+        }
+
+        var (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: !pair.initialized), env: env)
+        log += out
+
+        // bisync lost its state (e.g. interrupted run) → merge both sides again.
+        // --resync never deletes anything; at worst a deleted file comes back.
+        if code != 0, pair.initialized,
+           out.contains("Must run --resync") || out.contains("cannot find prior") {
+            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env)
+            log += "\n--- automatic resync ---\n" + out
+        }
+
+        SyncLog.write(log, pair: pair)
+
+        if code == 0 { return .success }
+        if out.contains("too many deletes") {
+            return .failure("Sicherheitsstopp: ungewöhnlich viele Löschungen", needsForce: true)
+        }
+        return .failure(Self.summarize(out), needsForce: false)
+    }
+
+    private func bisyncArgs(remote: String, resync: Bool) -> [String] {
+        var args = [
+            "bisync", pair.localPath, remote,
+            "--workdir", Self.supportDir.appendingPathComponent("bisync").path,
+            "--resilient", "--recover", "--max-lock", "2m",
+            // Newer file wins, the other one is kept as "name.conflict1.ext".
+            "--conflict-resolve", "newer",
+            "--conflict-loser", "num",
+            "--conflict-suffix", "conflict",
+            "--suffix-keep-extension",
+            "--create-empty-src-dirs",
+            "--exclude", ".DS_Store",
+            "--exclude", "._*",
+            "--exclude", ".localized",
+            "--exclude", "Icon\r",
+            "--exclude", "~$*",
+            "--exclude", ".~lock.*#",
+            "-v",
+        ]
+        if resync { args += ["--resync", "--resync-mode", "newer"] }
+        if force { args.append("--force") }
+        return args
+    }
+
+    // MARK: rclone helpers
+
+    static func rclone(_ args: [String], env: [String: String], stdin: String? = nil) -> (Int32, String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: rclonePath)
+        process.arguments = args
+        process.environment = env
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        let input = Pipe()
+        if stdin != nil { process.standardInput = input }
+        do {
+            try process.run()
+        } catch {
+            return (-1, "rclone konnte nicht gestartet werden: \(error.localizedDescription)")
+        }
+        if let text = stdin {
+            input.fileHandleForWriting.write(Data(text.utf8))
+            try? input.fileHandleForWriting.close()
+        }
+        // Read until EOF before waiting, so a full pipe can never block rclone.
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    static func obscure(_ password: String) -> String? {
+        var env = ProcessInfo.processInfo.environment
+        env["RCLONE_CONFIG"] = configFile
+        let (code, out) = rclone(["obscure", "-"], env: env, stdin: password)
+        guard code == 0 else { return nil }
+        return out.split(separator: "\n").last.map {
+            String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    static func summarize(_ output: String) -> String {
+        let lower = output.lowercased()
+        if lower.contains("401") || lower.contains("unauthorized") {
+            return "Anmeldung fehlgeschlagen – App-Passwort prüfen"
+        }
+        if lower.contains("no such host") || lower.contains("connection refused")
+            || lower.contains("network is unreachable") || lower.contains("i/o timeout")
+            || lower.contains("dial tcp") {
+            return "Server nicht erreichbar"
+        }
+        if lower.contains("operation not permitted") {
+            return "Kein Zugriff auf den Ordner – Datenschutz-Einstellungen prüfen"
+        }
+        let lines = output.split(separator: "\n").map(String.init)
+        let line = lines.last(where: { $0.contains("ERROR") || $0.contains("CRITICAL") })
+            ?? lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+            ?? "Unbekannter Fehler"
+        var cleaned = line.replacingOccurrences(
+            of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+\s*:\s*"#,
+            with: "", options: .regularExpression)
+        if cleaned.count > 160 { cleaned = String(cleaned.prefix(160)) + "…" }
+        return cleaned
+    }
+}
+
+enum SyncLog {
+    static var dir: URL {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/NextcloudFolderSync", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    static func write(_ text: String, pair: SyncPair) {
+        let url = dir.appendingPathComponent("\(pair.displayName)-\(pair.id.uuidString.prefix(6)).log")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? Int, size > 2_000_000 {
+            try? FileManager.default.removeItem(at: url)
+        }
+        let entry = "\n=== \(Date()) ===\n" + text
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(entry.utf8))
+            try? handle.close()
+        } else {
+            try? entry.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}

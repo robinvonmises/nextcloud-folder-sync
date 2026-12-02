@@ -1,0 +1,343 @@
+import SwiftUI
+import AppKit
+import ServiceManagement
+
+struct SyncPair: Codable, Identifiable, Equatable {
+    var id = UUID()
+    /// Absolute local folder path.
+    var localPath: String
+    /// Folder path inside the Nextcloud account, without leading slash.
+    var remotePath: String
+    /// False until the first successful two-way merge (rclone --resync).
+    var initialized = false
+
+    var displayName: String { (localPath as NSString).lastPathComponent }
+}
+
+enum PairStatus: Equatable {
+    case idle
+    case syncing
+    case ok(Date)
+    case error(String)
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    static let shared = AppState()
+
+    @Published private(set) var serverURL: String
+    @Published private(set) var username: String
+    @Published private(set) var pairs: [SyncPair]
+    @Published private(set) var status: [UUID: PairStatus] = [:]
+    @Published private(set) var needsForce: Set<UUID> = []
+
+    private let defaults = UserDefaults.standard
+    private var password: String?
+    private var running: Set<UUID> = []
+    private var pending: Set<UUID> = []
+    private var forceNext: Set<UUID> = []
+    private var lastEtag: [UUID: String] = [:]
+    private var debounce: [UUID: DispatchWorkItem] = [:]
+    private var watchedRoots: [UUID: String] = [:]
+    private let watcher = FolderWatcher()
+    private var pollTimer: Timer?
+    private var fullTimer: Timer?
+    private var started = false
+
+    init() {
+        serverURL = defaults.string(forKey: "serverURL") ?? ""
+        username = defaults.string(forKey: "username") ?? ""
+        if let data = defaults.data(forKey: "pairs"),
+           let decoded = try? JSONDecoder().decode([SyncPair].self, from: data) {
+            pairs = decoded
+        } else {
+            pairs = []
+        }
+        password = Keychain.password
+        watcher.onChange = { [weak self] paths in
+            Task { @MainActor in self?.handleLocalChanges(paths) }
+        }
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        guard !started else { return }
+        started = true
+        if defaults.object(forKey: "launchAtLoginConfigured") == nil {
+            setLaunchAtLogin(true)
+            defaults.set(true, forKey: "launchAtLoginConfigured")
+        }
+        restartWatcher()
+        // Server side: cheap ETag check of each folder.
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 45, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollRemote() }
+        }
+        // Safety net: full run every 15 minutes.
+        fullTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.syncAll() }
+        }
+        syncAll()
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Login item: \(error.localizedDescription)")
+        }
+    }
+
+    var launchAtLoginEnabled: Bool { SMAppService.mainApp.status == .enabled }
+
+    // MARK: Account
+
+    var isConfigured: Bool {
+        !serverURL.isEmpty && !username.isEmpty && !(password ?? "").isEmpty
+    }
+
+    var hasPassword: Bool { !(password ?? "").isEmpty }
+
+    /// https://host/remote.php/dav/files/<user>
+    var davBase: URL? {
+        var s = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !username.isEmpty else { return nil }
+        if !s.lowercased().hasPrefix("http") { s = "https://" + s }
+        if let r = s.range(of: "/remote.php") { s = String(s[..<r.lowerBound]) }
+        if let r = s.range(of: "/index.php") { s = String(s[..<r.lowerBound]) }
+        while s.hasSuffix("/") { s.removeLast() }
+        let user = username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username
+        return URL(string: s + "/remote.php/dav/files/" + user)
+    }
+
+    func saveAccount(server: String, user: String, newPassword: String) {
+        let changed = server != serverURL || user != username
+        serverURL = server
+        username = user
+        defaults.set(server, forKey: "serverURL")
+        defaults.set(user, forKey: "username")
+        if !newPassword.isEmpty {
+            Keychain.password = newPassword
+            password = newPassword
+        }
+        if changed {
+            // Different account → merge everything again, never delete.
+            for i in pairs.indices { pairs[i].initialized = false }
+            savePairs()
+            lastEtag = [:]
+        }
+    }
+
+    func testConnection() async -> (ok: Bool, message: String) {
+        guard let url = davBase, let pw = password, !pw.isEmpty else {
+            return (false, "Angaben unvollständig")
+        }
+        do {
+            let (code, _) = try await WebDAV.propfind(url: url, user: username, password: pw)
+            switch code {
+            case 207: return (true, "Verbindung ok")
+            case 401: return (false, "Benutzername oder App-Passwort falsch")
+            case 404: return (false, "Benutzer auf dem Server nicht gefunden")
+            default: return (false, "Server antwortet mit Status \(code)")
+            }
+        } catch {
+            return (false, "Server nicht erreichbar")
+        }
+    }
+
+    // MARK: Pairs
+
+    func addPair(local: String, remote: String) {
+        let cleaned = remote.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let pair = SyncPair(localPath: local, remotePath: cleaned)
+        pairs.append(pair)
+        savePairs()
+        restartWatcher()
+        requestSync(pair.id)
+    }
+
+    func removePair(_ id: UUID) {
+        pairs.removeAll { $0.id == id }
+        status[id] = nil
+        needsForce.remove(id)
+        lastEtag[id] = nil
+        savePairs()
+        restartWatcher()
+    }
+
+    func containsPair(local: String) -> Bool {
+        let real = Self.realPath(local)
+        return pairs.contains { Self.realPath($0.localPath) == real }
+    }
+
+    private func savePairs() {
+        if let data = try? JSONEncoder().encode(pairs) {
+            defaults.set(data, forKey: "pairs")
+        }
+    }
+
+    private func restartWatcher() {
+        watchedRoots = Dictionary(uniqueKeysWithValues: pairs.map { ($0.id, Self.realPath($0.localPath)) })
+        watcher.start(paths: Array(watchedRoots.values))
+    }
+
+    static func realPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    // MARK: Triggers
+
+    private func handleLocalChanges(_ paths: [String]) {
+        var hit: Set<UUID> = []
+        for path in paths {
+            let name = (path as NSString).lastPathComponent
+            if name == ".DS_Store" || name.hasPrefix("._") { continue }
+            for (id, root) in watchedRoots where path == root || path.hasPrefix(root + "/") {
+                hit.insert(id)
+            }
+        }
+        for id in hit { scheduleSync(id, delay: 3) }
+    }
+
+    private func scheduleSync(_ id: UUID, delay: Double) {
+        debounce[id]?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in self?.requestSync(id) }
+        }
+        debounce[id] = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func pollRemote() {
+        guard isConfigured, let base = davBase, let pw = password else { return }
+        let user = username
+        for pair in pairs where pair.initialized && !running.contains(pair.id) {
+            let id = pair.id
+            let url = base.appendingPathComponent(pair.remotePath)
+            Task {
+                guard let tag = try? await WebDAV.etag(url: url, user: user, password: pw) else { return }
+                if self.lastEtag[id] != tag { self.requestSync(id) }
+            }
+        }
+    }
+
+    private func refreshEtag(_ id: UUID) {
+        guard let base = davBase, let pw = password,
+              let pair = pairs.first(where: { $0.id == id }) else { return }
+        let url = base.appendingPathComponent(pair.remotePath)
+        let user = username
+        Task {
+            if let tag = try? await WebDAV.etag(url: url, user: user, password: pw) {
+                self.lastEtag[id] = tag
+            }
+        }
+    }
+
+    // MARK: Sync
+
+    func syncAll() {
+        for pair in pairs { requestSync(pair.id) }
+    }
+
+    func requestSync(_ id: UUID, force: Bool = false) {
+        guard isConfigured, let base = davBase, let pw = password,
+              let pair = pairs.first(where: { $0.id == id }) else { return }
+        if force { forceNext.insert(id) }
+        if running.contains(id) {
+            pending.insert(id)
+            return
+        }
+        running.insert(id)
+        status[id] = .syncing
+        let job = SyncJob(pair: pair,
+                          davURL: base.absoluteString,
+                          user: username,
+                          password: pw,
+                          force: forceNext.remove(id) != nil)
+        Task {
+            let result = await Task.detached(priority: .utility) { job.run() }.value
+            self.finish(id, result)
+        }
+    }
+
+    private func finish(_ id: UUID, _ result: SyncResult) {
+        running.remove(id)
+        guard let index = pairs.firstIndex(where: { $0.id == id }) else { return }
+        switch result {
+        case .success:
+            if !pairs[index].initialized {
+                pairs[index].initialized = true
+                savePairs()
+            }
+            status[id] = .ok(Date())
+            needsForce.remove(id)
+            refreshEtag(id)
+        case .failure(let message, let force):
+            status[id] = .error(message)
+            if force { needsForce.insert(id) }
+        }
+        if pending.remove(id) != nil {
+            scheduleSync(id, delay: 1)
+        }
+    }
+
+    // MARK: Presentation
+
+    var menuIcon: String {
+        if !isConfigured || pairs.isEmpty { return "icloud.slash" }
+        let values = pairs.map { status[$0.id] ?? .idle }
+        if values.contains(where: { if case .error = $0 { return true } else { return false } }) {
+            return "exclamationmark.icloud"
+        }
+        if values.contains(.syncing) { return "arrow.triangle.2.circlepath.icloud" }
+        return "checkmark.icloud"
+    }
+
+    var summary: String {
+        if !isConfigured { return "Nicht eingerichtet" }
+        if pairs.isEmpty { return "Keine Ordner ausgewählt" }
+        let values = pairs.map { status[$0.id] ?? .idle }
+        let errors = values.filter { if case .error = $0 { return true } else { return false } }.count
+        if errors > 0 { return errors == 1 ? "1 Ordner mit Problem" : "\(errors) Ordner mit Problemen" }
+        if values.contains(.syncing) { return "Synchronisiert …" }
+        return "Alles synchron"
+    }
+
+    func statusText(_ id: UUID) -> String {
+        switch status[id] ?? .idle {
+        case .idle: return "Wartet"
+        case .syncing: return "Synchronisiert …"
+        case .ok(let date): return "Synchron (\(Self.format(date)))"
+        case .error(let message): return message
+        }
+    }
+
+    func symbol(for id: UUID) -> String {
+        switch status[id] ?? .idle {
+        case .idle: return "clock"
+        case .syncing: return "arrow.triangle.2.circlepath"
+        case .ok: return "checkmark.circle.fill"
+        case .error: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    func color(for id: UUID) -> Color {
+        switch status[id] ?? .idle {
+        case .idle: return .secondary
+        case .syncing: return .blue
+        case .ok: return .green
+        case .error: return .orange
+        }
+    }
+
+    private static func format(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        if Calendar.current.isDateInToday(date) {
+            f.dateFormat = "HH:mm"
+        } else {
+            f.dateFormat = "dd.MM. HH:mm"
+        }
+        return f.string(from: date)
+    }
+}

@@ -1,0 +1,33 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build app and DMG
+        run: bash scripts/build.sh ${{ github.run_number }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NextcloudFolderSync
+          path: dist/NextcloudFolderSync.dmg
+
+      - name: Publish "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/NextcloudFolderSync.dmg \
+            --target "$GITHUB_SHA" \
+            --title "Nextcloud Folder Sync (Build ${{ github.run_number }})" \
+            --notes "Automatischer Build von ${GITHUB_SHA::7}. DMG öffnen, App nach „Programme“ ziehen."
