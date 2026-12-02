@@ -111,7 +111,42 @@ struct MenuPanel: View {
         }
         .padding(14)
         .frame(width: 360)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(PanelSizeFollower())
     }
+}
+
+/// MenuBarExtra windows grow with their content but never shrink back,
+/// leaving an empty glass area once a sync with file details finishes.
+/// This keeps the window exactly as tall as the panel, anchored at the top.
+private struct PanelSizeFollower: NSViewRepresentable {
+    final class Tracker: NSView {
+        override func layout() {
+            super.layout()
+            fit()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            fit()
+        }
+
+        func fit() {
+            guard let window, let content = window.contentView else { return }
+            // The tracker sits behind the panel and has exactly its size.
+            let wanted = bounds.height
+            let current = content.frame.height
+            guard wanted > 1, abs(wanted - current) > 0.5 else { return }
+            var frame = window.frame
+            let delta = wanted - current
+            frame.origin.y -= delta        // keep the top edge under the menu bar
+            frame.size.height += delta
+            DispatchQueue.main.async { window.setFrame(frame, display: true, animate: false) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Tracker { Tracker() }
+    func updateNSView(_ nsView: Tracker, context: Context) { nsView.needsLayout = true }
 }
 
 private struct PanelPairRow: View {
