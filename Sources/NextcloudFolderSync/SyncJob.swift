@@ -127,12 +127,32 @@ struct SyncJob {
             "--color", "NEVER",
             "-v",
         ]
+        // A Photos library can't be synced file by file (and macOS blocks access anyway).
+        args += ["--exclude", "*.photoslibrary/**"]
+        for entry in pair.excludes {
+            args += ["--exclude", Self.rclonePattern(entry)]
+            // A name pattern should also cover folders of that name.
+            if !entry.hasPrefix("/"), !entry.hasSuffix("**") {
+                args += ["--exclude", entry + "/**"]
+            }
+        }
         if resync { args += ["--resync", "--resync-mode", "newer"] }
         if force { args.append("--force") }
         return args
     }
 
     // MARK: rclone helpers
+
+    /// "/a/b/" → "/a/b/**", "/a/file" → "/a/file" (glob characters escaped), patterns unchanged.
+    static func rclonePattern(_ entry: String) -> String {
+        guard entry.hasPrefix("/") else { return entry }
+        var escaped = ""
+        for ch in entry {
+            if "*?[]{}\\".contains(ch) { escaped.append("\\") }
+            escaped.append(ch)
+        }
+        return entry.hasSuffix("/") ? escaped + "**" : escaped
+    }
 
     static func rclone(_ args: [String], env: [String: String], stdin: String? = nil) -> (Int32, String) {
         let process = Process()

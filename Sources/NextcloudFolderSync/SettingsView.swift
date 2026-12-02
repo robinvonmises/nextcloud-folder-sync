@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var testOK = false
     @State private var testing = false
     @State private var newPair: NewPair?
+    @State private var editingExcludes: SyncPair?
     @State private var warning: String?
     @State private var launchAtLogin = false
 
@@ -48,7 +49,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(state.pairs) { pair in
-                    PairRow(pair: pair, state: state)
+                    PairRow(pair: pair, state: state) { editingExcludes = pair }
                 }
                 Button("Add folder …") { chooseFolder() }
                     .disabled(!state.isConfigured)
@@ -70,6 +71,11 @@ struct SettingsView: View {
             server = state.serverURL
             user = state.username
             launchAtLogin = state.launchAtLoginEnabled
+        }
+        .sheet(item: $editingExcludes) { pair in
+            ExcludesSheet(pair: pair) { excludes in
+                state.setExcludes(pair.id, excludes)
+            }
         }
         .sheet(item: $newPair) { item in
             AddPairSheet(local: item.local, remote: item.suggestedRemote) { remote in
@@ -132,6 +138,7 @@ struct SettingsView: View {
 private struct PairRow: View {
     let pair: SyncPair
     @ObservedObject var state: AppState
+    let onEditExcludes: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -147,12 +154,20 @@ private struct PairRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                if !pair.excludes.isEmpty {
+                    Text(verbatim: String(format: L("%lld exclusions"), pair.excludes.count))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if state.needsForce.contains(pair.id) {
                     Button("Apply deletions anyway") { state.requestSync(pair.id, force: true) }
                         .controlSize(.small)
                 }
             }
             Spacer()
+            Button(action: onEditExcludes) { Image(systemName: "line.3.horizontal.decrease.circle") }
+                .buttonStyle(.borderless)
+                .help("Exclude subfolders or files")
             Button { state.requestSync(pair.id) } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
                 .help("Sync now")
@@ -203,5 +218,119 @@ private struct AddPairSheet: View {
         }
         .padding(20)
         .frame(width: 440)
+    }
+}
+
+/// Edit the exclusions of one folder pair.
+private struct ExcludesSheet: View {
+    let pair: SyncPair
+    let onSave: ([String]) -> Void
+    @State private var entries: [String]
+    @State private var pattern = ""
+    @State private var warning: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(pair: SyncPair, onSave: @escaping ([String]) -> Void) {
+        self.pair = pair
+        self.onSave = onSave
+        self._entries = State(initialValue: pair.excludes)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(String(format: L("Exclusions for “%@”"), pair.displayName)).font(.headline)
+
+            List {
+                if entries.isEmpty {
+                    Text("Nothing excluded – everything in this folder is synced.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(entries, id: \.self) { entry in
+                    HStack {
+                        Image(systemName: icon(for: entry))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        Text(verbatim: label(for: entry))
+                        Spacer()
+                        Button { entries.removeAll { $0 == entry } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+            .frame(minHeight: 160)
+
+            HStack {
+                Button("Choose folders or files …") { choose() }
+                Spacer()
+            }
+            HStack {
+                TextField("Pattern", text: $pattern, prompt: Text("e.g. *.lrcat or Previews.lrdata"))
+                    .onSubmit(addPattern)
+                Button("Add", action: addPattern)
+                    .disabled(pattern.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            Text("Patterns apply at any depth: “*.tmp” excludes all .tmp files, “Cache” every file or folder named Cache. Photos libraries are always skipped. Excluded items that are already in Nextcloud stay there until you delete them yourself.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let warning {
+                Text(verbatim: warning).font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    onSave(entries)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 500, height: 480)
+    }
+
+    private func icon(for entry: String) -> String {
+        if !entry.hasPrefix("/") { return "asterisk" }
+        return entry.hasSuffix("/") ? "folder" : "doc"
+    }
+
+    private func label(for entry: String) -> String {
+        guard entry.hasPrefix("/") else { return entry }
+        var s = String(entry.dropFirst())
+        if s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    private func addPattern() {
+        let p = pattern.trimmingCharacters(in: .whitespaces)
+        guard !p.isEmpty else { return }
+        if !entries.contains(p) { entries.append(p) }
+        pattern = ""
+    }
+
+    private func choose() {
+        warning = nil
+        let root = AppState.realPath(pair.localPath)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.prompt = L("Exclude")
+        panel.message = L("Choose subfolders or files that should not be synced.")
+        panel.directoryURL = URL(fileURLWithPath: pair.localPath, isDirectory: true)
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            let path = AppState.realPath(url.path)
+            guard path.hasPrefix(root + "/") else {
+                warning = L("Only items inside the synced folder can be excluded.")
+                continue
+            }
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let entry = String(path.dropFirst(root.count)) + (isDir ? "/" : "")
+            if !entries.contains(entry) { entries.append(entry) }
+        }
     }
 }

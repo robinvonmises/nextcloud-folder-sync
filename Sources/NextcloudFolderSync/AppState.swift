@@ -10,8 +10,49 @@ struct SyncPair: Codable, Identifiable, Equatable {
     var remotePath: String
     /// False until the first successful two-way merge (rclone --resync).
     var initialized = false
+    /// Exclusions inside this pair:
+    /// "/sub/folder/" = folder, "/sub/file.ext" = file (both relative to the pair root),
+    /// anything else = rclone glob pattern matched anywhere, e.g. "*.tmp".
+    var excludes: [String] = []
 
     var displayName: String { (localPath as NSString).lastPathComponent }
+
+    init(localPath: String, remotePath: String) {
+        self.localPath = localPath
+        self.remotePath = remotePath
+    }
+
+    // Tolerant decoding so settings from older versions keep working.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        localPath = try c.decode(String.self, forKey: .localPath)
+        remotePath = try c.decode(String.self, forKey: .remotePath)
+        initialized = try c.decodeIfPresent(Bool.self, forKey: .initialized) ?? false
+        excludes = try c.decodeIfPresent([String].self, forKey: .excludes) ?? []
+    }
+
+    /// True if a local path (absolute, symlinks resolved) is excluded, used to
+    /// ignore file events there. Mirrors the rclone filters closely enough.
+    func isExcluded(_ path: String, root: String) -> Bool {
+        guard path.count > root.count else { return false }
+        let rel = String(path.dropFirst(root.count))   // starts with "/"
+        let components = rel.split(separator: "/").map(String.init)
+        if components.contains(where: { $0.hasSuffix(".photoslibrary") }) { return true }
+        for entry in excludes {
+            if entry.hasPrefix("/") {
+                if entry.hasSuffix("/") {
+                    let dir = String(entry.dropLast())
+                    if rel == dir || rel.hasPrefix(entry) { return true }
+                } else if rel == entry {
+                    return true
+                }
+            } else if !entry.contains("/") {
+                if components.contains(where: { fnmatch(entry, $0, 0) == 0 }) { return true }
+            }
+        }
+        return false
+    }
 }
 
 enum PairStatus: Equatable {
@@ -169,6 +210,17 @@ final class AppState: ObservableObject {
         restartWatcher()
     }
 
+    /// Changing filters → merge both sides once more (--resync never deletes),
+    /// so bisync doesn't mistake newly excluded files for deletions.
+    func setExcludes(_ id: UUID, _ excludes: [String]) {
+        guard let index = pairs.firstIndex(where: { $0.id == id }),
+              pairs[index].excludes != excludes else { return }
+        pairs[index].excludes = excludes
+        pairs[index].initialized = false
+        savePairs()
+        requestSync(id)
+    }
+
     func containsPair(local: String) -> Bool {
         let real = Self.realPath(local)
         return pairs.contains { Self.realPath($0.localPath) == real }
@@ -197,6 +249,7 @@ final class AppState: ObservableObject {
             let name = (path as NSString).lastPathComponent
             if name == ".DS_Store" || name.hasPrefix("._") { continue }
             for (id, root) in watchedRoots where path == root || path.hasPrefix(root + "/") {
+                if let pair = pairs.first(where: { $0.id == id }), pair.isExcluded(path, root: root) { continue }
                 hit.insert(id)
             }
         }
