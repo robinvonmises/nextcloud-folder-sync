@@ -67,7 +67,7 @@ Then add `~/Desktop` ↔ `Desktop` in the app. The first sync downloads everythi
 | Local changes | FSEvents per folder, debounced by ~3 s |
 | Server changes | `PROPFIND` of each folder's ETag every 45 s (Nextcloud changes a folder's ETag whenever anything inside it changes), plus a full run every 15 min |
 | Conflicts | `--conflict-resolve newer --conflict-loser num` |
-| Ignored files | `.DS_Store`, `._*`, `.localized`, `Icon\r`, Office lock files, app libraries (`.photoslibrary`, `.imovielibrary`, `.fcpbundle`, `.musiclibrary`, …) plus your own exclusions per folder |
+| Ignored files | `.DS_Store`, `._*`, `.localized`, `Icon\r`, Office lock files (macOS housekeeping files only) plus your own exclusions per folder |
 | State & logs | `~/Library/Application Support/NextcloudFolderSync/`, `~/Library/Logs/NextcloudFolderSync/` |
 
 The app uses its own empty rclone config and passes the connection through environment variables, so it never touches an existing `rclone.conf`.

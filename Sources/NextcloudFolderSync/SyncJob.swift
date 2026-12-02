@@ -117,11 +117,6 @@ struct SyncJob {
         return Self.failure(from: out)
     }
 
-    static let libraryExtensions = [
-        "photoslibrary", "imovielibrary", "fcpbundle", "musiclibrary",
-        "tvlibrary", "photoboothlibrary", "aplibrary", "migratedphotolibrary",
-    ]
-
     static func failure(from output: String) -> SyncResult {
         let lower = output.lowercased()
         // Another rclone still holds the lock (e.g. from before an app restart);
@@ -178,11 +173,6 @@ struct SyncJob {
             "--exclude", "~$*",
             "--exclude", ".~lock.*#",
         ]
-        // App libraries are databases in a folder: syncing them file by file breaks them
-        // (and macOS blocks access to the Photos library anyway).
-        for ext in Self.libraryExtensions {
-            args += ["--exclude", "*.\(ext)/**"]
-        }
         for entry in pair.excludes {
             args += ["--exclude", Self.rclonePattern(entry)]
             // A name pattern should also cover folders of that name.

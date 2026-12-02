@@ -38,9 +38,6 @@ struct SyncPair: Codable, Identifiable, Equatable {
         guard path.count > root.count else { return false }
         let rel = String(path.dropFirst(root.count))   // starts with "/"
         let components = rel.split(separator: "/").map(String.init)
-        if components.contains(where: { c in SyncJob.libraryExtensions.contains { c.hasSuffix("." + $0) } }) {
-            return true
-        }
         for entry in excludes {
             if entry.hasPrefix("/") {
                 if entry.hasSuffix("/") {
@@ -115,6 +112,13 @@ final class AppState: ObservableObject {
         }
         password = Keychain.password
         autoApplyDeletions = defaults.object(forKey: "autoApplyDeletions") as? Bool ?? true
+        // Built-in filters changed (app libraries are no longer skipped):
+        // merge every folder once more so nothing turns into a conflict copy.
+        if defaults.integer(forKey: "filterVersion") < 3 {
+            for i in pairs.indices { pairs[i].initialized = false }
+            if let data = try? JSONEncoder().encode(pairs) { defaults.set(data, forKey: "pairs") }
+            defaults.set(3, forKey: "filterVersion")
+        }
         watcher.onChange = { [weak self] paths in
             Task { @MainActor in self?.handleLocalChanges(paths) }
         }
