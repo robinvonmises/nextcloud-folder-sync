@@ -74,6 +74,8 @@ final class AppState: ObservableObject {
     /// Pairs where one side was emptied; value true = the local folder is empty.
     @Published private(set) var emptySide: [UUID: Bool] = [:]
     private var applyEmptyNext: Set<UUID> = []
+    /// Runs that should not show up in the UI (periodic background check).
+    private var silentIDs: Set<UUID> = []
 
     /// Apply large deletions and emptied folders without asking.
     /// Everything stays recoverable: Nextcloud keeps a trash bin, and local
@@ -130,7 +132,7 @@ final class AppState: ObservableObject {
         }
         // Safety net: full run every 15 minutes.
         fullTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.syncAll() }
+            Task { @MainActor in self?.syncAll(silent: true) }
         }
         syncAll()
     }
@@ -304,13 +306,20 @@ final class AppState: ObservableObject {
 
     // MARK: Sync
 
-    func syncAll() {
-        for pair in pairs { requestSync(pair.id) }
+    /// `silent`: background safety check – no "Syncing …" status, no icon change.
+    func syncAll(silent: Bool = false) {
+        for pair in pairs { requestSync(pair.id, silent: silent) }
     }
 
-    func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false) {
+    func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false, silent: Bool = false) {
         guard isConfigured, let base = davBase, let pw = password,
               let pair = pairs.first(where: { $0.id == id }) else { return }
+        // A visible request always wins over a silent background check.
+        if silent {
+            if !running.contains(id), !queued.contains(id) { silentIDs.insert(id) }
+        } else {
+            silentIDs.remove(id)
+        }
         if force { forceNext.insert(id) }
         if applyEmpty { applyEmptyNext.insert(id) }
         if running.contains(id) {
@@ -323,7 +332,7 @@ final class AppState: ObservableObject {
         }
         queued.removeAll { $0 == id }
         running.insert(id)
-        status[id] = .syncing
+        if !silentIDs.contains(id) { status[id] = .syncing }
         var job = SyncJob(pair: pair,
                           davURL: base.absoluteString,
                           user: username,
@@ -338,6 +347,7 @@ final class AppState: ObservableObject {
 
     private func finish(_ id: UUID, _ result: SyncResult) {
         running.remove(id)
+        let wasSilent = silentIDs.remove(id) != nil
         guard let index = pairs.firstIndex(where: { $0.id == id }) else { return }
         switch result {
         case .success:
@@ -345,7 +355,8 @@ final class AppState: ObservableObject {
                 pairs[index].initialized = true
                 savePairs()
             }
-            status[id] = .ok(Date())
+            // A silent check that found everything fine leaves the display untouched.
+            if case .ok = status[id] ?? .idle, wasSilent {} else { status[id] = .ok(Date()) }
             needsForce.remove(id)
             emptySide[id] = nil
             refreshEtag(id)
@@ -365,7 +376,8 @@ final class AppState: ObservableObject {
             scheduleSync(id, delay: 1)
         }
         while running.count < maxConcurrent, !queued.isEmpty {
-            requestSync(queued.removeFirst())
+            let next = queued.removeFirst()
+            requestSync(next, silent: silentIDs.contains(next))
         }
     }
 
