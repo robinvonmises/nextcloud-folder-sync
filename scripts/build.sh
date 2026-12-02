@@ -47,10 +47,32 @@ chmod 755 "$APP/Contents/Resources/rclone"
 cp "$WORK"/arm64/*/README.txt "$APP/Contents/Resources/rclone-README.txt" 2>/dev/null || true
 "$APP/Contents/Resources/rclone" version | head -1
 
-echo "==> Ad-hoc signing"
-codesign --force --timestamp=none -s - "$APP/Contents/Resources/rclone"
-codesign --force --timestamp=none -s - "$APP"
+echo "==> Signing"
+# With the secret SIGNING_P12 (base64 .p12 of a self-signed code-signing
+# certificate) every build carries the same signature. macOS then keeps
+# keychain and folder permissions across updates. Without it: ad-hoc.
+IDENTITY="-"
+if [ -n "${SIGNING_P12:-}" ]; then
+  KC="$WORK/signing.keychain-db"
+  KCPW="$(uuidgen)"
+  security create-keychain -p "$KCPW" "$KC"
+  security set-keychain-settings -lut 3600 "$KC"
+  security unlock-keychain -p "$KCPW" "$KC"
+  printf '%s' "$SIGNING_P12" | base64 --decode > "$WORK/signing.p12"
+  security import "$WORK/signing.p12" -k "$KC" -P "${SIGNING_P12_PASSWORD:-ncfs}" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" >/dev/null
+  security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+  IDENTITY="$(security find-identity -p codesigning "$KC" | awk '/Nextcloud Folder Sync Signing/ {print $2; exit}')"
+  if [ -z "$IDENTITY" ]; then
+    # Untrusted self-signed certificates are hidden from the default listing.
+    IDENTITY="$(security find-certificate -c "Nextcloud Folder Sync Signing" -Z "$KC" | awk '/SHA-1/ {print $NF; exit}')"
+  fi
+  echo "Signing with certificate $IDENTITY"
+fi
+codesign --force --timestamp=none -s "$IDENTITY" "$APP/Contents/Resources/rclone"
+codesign --force --timestamp=none -s "$IDENTITY" "$APP"
 codesign --verify --verbose "$APP"
+codesign -d -r- "$APP" 2>&1 | grep designated || true
 
 echo "==> Creating DMG"
 STAGE="$WORK/dmg"

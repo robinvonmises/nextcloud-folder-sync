@@ -88,6 +88,8 @@ final class AppState: ObservableObject {
     private let defaults = UserDefaults.standard
     private var password: String?
     private var running: Set<UUID> = []
+    /// True while any rclone run is active (the updater waits for that).
+    var isBusy: Bool { !running.isEmpty || !queued.isEmpty }
     private var pending: Set<UUID> = []
     /// Pairs waiting for a free slot; at most `maxConcurrent` rclone runs at a time.
     private var queued: [UUID] = []

@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             let state = AppState.shared
             state.start()
+            Updater.shared.start()
             if !state.isConfigured || state.pairs.isEmpty {
                 SettingsWindow.show()
             }
@@ -57,6 +58,7 @@ enum SettingsWindow {
 /// while syncing, the files being transferred with progress and speed.
 struct MenuPanel: View {
     @ObservedObject var state: AppState
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -82,6 +84,17 @@ struct MenuPanel: View {
                 }
                 .frame(maxHeight: 420)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let release = updater.available, !updater.autoInstall {
+                Divider()
+                HStack {
+                    Image(systemName: "arrow.down.circle").foregroundStyle(.blue)
+                    Text(String(format: L("Build %lld is available"), release.build)).font(.caption)
+                    Spacer()
+                    Button("Install") { updater.install() }
+                        .controlSize(.small)
+                }
             }
 
             Divider()
@@ -160,6 +173,10 @@ private struct PanelPairRow: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                if state.statusText(pair.id) == L("No access to the folder – check Privacy & Security settings") {
+                    Button("Open System Settings") { FullDiskAccess.openSettings() }
+                        .controlSize(.small)
+                }
             }
         }
     }

@@ -9,8 +9,10 @@ private struct NewPair: Identifiable {
 
 struct SettingsView: View {
     @ObservedObject var state: AppState
+    @ObservedObject private var updater = Updater.shared
 
     @State private var server = ""
+    @State private var fullDiskAccess = FullDiskAccess.granted
     @State private var user = ""
     @State private var password = ""
     @State private var testMessage = ""
@@ -55,6 +57,40 @@ struct SettingsView: View {
                     .disabled(!state.isConfigured)
             }
 
+            Section("Access") {
+                HStack {
+                    Label(fullDiskAccess ? L("Full Disk Access granted") : L("No Full Disk Access"),
+                          systemImage: fullDiskAccess ? "checkmark.shield.fill" : "shield")
+                        .foregroundStyle(fullDiskAccess ? .green : .secondary)
+                    Spacer()
+                    if !fullDiskAccess {
+                        Button("Open System Settings") { FullDiskAccess.openSettings() }
+                    }
+                }
+                Text("Only needed for locations macOS protects specially, such as the Photos library. macOS doesn’t let apps switch this on themselves: turn on “Nextcloud Folder Sync” in the list that opens.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Updates") {
+                HStack {
+                    Text(verbatim: String(format: L("Version %@ (Build %lld)"), updater.currentVersion, updater.currentBuild))
+                    Spacer()
+                    if let release = updater.available, !updater.installing {
+                        Button(String(format: L("Install Build %lld"), release.build)) { updater.install() }
+                    } else {
+                        Button("Check now") { Task { await updater.check(userInitiated: true) } }
+                            .disabled(updater.installing)
+                    }
+                }
+                Toggle("Install updates automatically", isOn: $updater.autoInstall)
+                if !updater.message.isEmpty {
+                    Text(verbatim: updater.message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section {
                 Toggle("Apply deletions without asking", isOn: $state.autoApplyDeletions)
                     .help("Also when a folder is emptied completely or most files are deleted at once. Nextcloud keeps deleted files in its trash bin; files removed on this Mac because a Nextcloud folder was emptied go to the macOS Trash.")
@@ -69,7 +105,11 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 560, height: 620)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            fullDiskAccess = FullDiskAccess.granted
+        }
         .onAppear {
+            fullDiskAccess = FullDiskAccess.granted
             server = state.serverURL
             user = state.username
             launchAtLogin = state.launchAtLoginEnabled

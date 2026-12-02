@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build app and DMG
+        env:
+          SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
         run: bash scripts/build.sh ${{ github.run_number }}
 
       - uses: actions/upload-artifact@v4
