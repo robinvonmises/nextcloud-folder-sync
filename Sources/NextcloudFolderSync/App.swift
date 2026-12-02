@@ -141,7 +141,7 @@ private struct PanelPairRow: View {
                         Text(verbatim: "\(file.percentage) %")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                        Text(verbatim: AppState.speed(file.speed))
+                        Text(verbatim: file.speed > 0 ? AppState.speed(file.speed) : AppState.bytes(file.size))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(width: 78, alignment: .trailing)
