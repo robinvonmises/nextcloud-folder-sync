@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Intel runner: the arm64 pool keeps hitting capacity limits; the build is universal anyway.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
