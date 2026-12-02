@@ -71,3 +71,7 @@
 "Move files on this Mac to the Trash" = "Dateien auf dem Mac in den Papierkorb legen";
 "Apply deletions without asking" = "Löschungen ohne Rückfrage übernehmen";
 "Also when a folder is emptied completely or most files are deleted at once. Nextcloud keeps deleted files in its trash bin; files removed on this Mac because a Nextcloud folder was emptied go to the macOS Trash." = "Auch wenn ein Ordner komplett geleert oder ein Großteil auf einmal gelöscht wird. Nextcloud behält gelöschte Dateien im Papierkorb; Dateien, die auf dem Mac wegen eines geleerten Nextcloud-Ordners entfernt werden, landen im Papierkorb von macOS.";
+"Syncing … %@" = "Synchronisiert … %@";
+"%@ of %@" = "%@ von %@";
+"%@ left" = "noch %@";
+"+ %lld more" = "+ %lld weitere";

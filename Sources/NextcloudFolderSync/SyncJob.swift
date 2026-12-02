@@ -19,6 +19,8 @@ struct SyncJob {
     let force: Bool
     /// User confirmed that an emptied side should be mirrored to the other one.
     var applyEmpty = false
+    /// Live transfer statistics, called about once per second from a background thread.
+    var onProgress: ((SyncProgress) -> Void)? = nil
 
     static var rclonePath: String {
         Bundle.main.path(forResource: "rclone", ofType: nil) ?? "/opt/homebrew/bin/rclone"
@@ -69,7 +71,7 @@ struct SyncJob {
             }
         }
 
-        var (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: !pair.initialized), env: env)
+        var (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: !pair.initialized), env: env, onStats: onProgress)
         log += out
 
         // Merge both sides again (--resync never deletes anything) when
@@ -80,7 +82,7 @@ struct SyncJob {
         if code != 0, pair.initialized,
            out.contains("Must run --resync") || out.contains("cannot find prior")
             || out.lowercased().contains("empty prior") {
-            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env)
+            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env, onStats: onProgress)
             log += "\n--- automatic resync ---\n" + out
         }
 
@@ -96,13 +98,13 @@ struct SyncJob {
             if localEmpty {
                 // Make Nextcloud match the empty local folder (excluded items stay).
                 // Deleted files remain in the Nextcloud trash bin.
-                let (c, o) = Self.rclone(["sync", pair.localPath, remote, "--color", "NEVER", "-v"] + filterArgs(), env: env)
+                let (c, o) = Self.rclone(["sync", pair.localPath, remote, "--color", "NEVER", "-v", "--use-json-log", "--stats", "1s"] + filterArgs(), env: env, onStats: onProgress)
                 log += "\n--- empty Nextcloud folder (confirmed) ---\n" + o
                 if c != 0 { SyncLog.write(log, pair: pair); return Self.failure(from: o) }
             } else {
                 log += "\n--- move local files to Trash (confirmed) ---\n" + trashLocalContents()
             }
-            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env)
+            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env, onStats: onProgress)
             log += "\n--- resync ---\n" + out
             SyncLog.write(log, pair: pair)
             return code == 0 ? .success : Self.failure(from: out)
@@ -146,6 +148,8 @@ struct SyncJob {
             "--checkers", "4", "--transfers", "4", "--tpslimit", "10",
             "--color", "NEVER",
             "-v",
+            // JSON log lines carry live stats (files, speed) for the progress display.
+            "--use-json-log", "--stats", "1s",
         ]
         args += filterArgs()
         if resync { args += ["--resync", "--resync-mode", "newer"] }
@@ -208,7 +212,8 @@ struct SyncJob {
         return entry.hasSuffix("/") ? escaped + "**" : escaped
     }
 
-    static func rclone(_ args: [String], env: [String: String], stdin: String? = nil) -> (Int32, String) {
+    static func rclone(_ args: [String], env: [String: String], stdin: String? = nil,
+                       onStats: ((SyncProgress) -> Void)? = nil) -> (Int32, String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: rclonePath)
         process.arguments = args
@@ -227,10 +232,45 @@ struct SyncJob {
             input.fileHandleForWriting.write(Data(text.utf8))
             try? input.fileHandleForWriting.close()
         }
-        // Read until EOF before waiting, so a full pipe can never block rclone.
-        let data = output.fileHandleForReading.readDataToEndOfFile()
+        // Read line by line until EOF (never let a full pipe block rclone).
+        let handle = output.fileHandleForReading
+        var text = ""
+        var buffer = Data()
+        while true {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                let line = String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self)
+                buffer.removeSubrange(buffer.startIndex...newline)
+                text += render(line, onStats: onStats)
+            }
+        }
+        if !buffer.isEmpty { text += render(String(decoding: buffer, as: UTF8.self), onStats: onStats) }
         process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        return (process.terminationStatus, text)
+    }
+
+    /// Turns a JSON log line back into the classic text format
+    /// ("2026/12/02 18:41:00 ERROR : message") and hands stats to the callback.
+    private static func render(_ line: String, onStats: ((SyncProgress) -> Void)?) -> String {
+        guard line.hasPrefix("{"),
+              let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+            return line + "\n"
+        }
+        if let stats = object["stats"] as? [String: Any] {
+            onStats?(SyncProgress(stats: stats))
+            return ""   // once per second – keep it out of the log
+        }
+        let message = object["msg"] as? String ?? ""
+        let level = (object["level"] as? String ?? "info").uppercased()
+        var time = object["time"] as? String ?? ""
+        if time.count >= 19 {
+            time = String(time.prefix(19))
+                .replacingOccurrences(of: "-", with: "/")
+                .replacingOccurrences(of: "T", with: " ")
+        }
+        return "\(time) \(level) : \(message)\n"
     }
 
     static func obscure(_ password: String) -> String? {
@@ -290,6 +330,55 @@ enum SyncLog {
             try? handle.close()
         } else {
             try? entry.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
+/// Snapshot of rclone's transfer statistics.
+struct SyncProgress: Equatable {
+    struct File: Equatable, Identifiable {
+        var id: String { name }
+        let name: String
+        let size: Int64
+        let percentage: Int
+        let speed: Double
+    }
+
+    var bytes: Int64 = 0
+    var totalBytes: Int64 = 0
+    var speed: Double = 0
+    var eta: Double?
+    var transfers = 0
+    var totalTransfers = 0
+    var files: [File] = []
+
+    var isTransferring: Bool { !files.isEmpty || totalTransfers > 0 }
+
+    var fraction: Double {
+        totalBytes > 0 ? min(1, Double(bytes) / Double(totalBytes)) : 0
+    }
+
+    private static func int(_ dict: [String: Any], _ key: String) -> Int64 {
+        (dict[key] as? NSNumber)?.int64Value ?? 0
+    }
+
+    private static func double(_ dict: [String: Any], _ key: String) -> Double {
+        (dict[key] as? NSNumber)?.doubleValue ?? 0
+    }
+
+    init(stats: [String: Any]) {
+        bytes = Self.int(stats, "bytes")
+        totalBytes = Self.int(stats, "totalBytes")
+        speed = Self.double(stats, "speed")
+        eta = (stats["eta"] as? NSNumber)?.doubleValue
+        transfers = Int(Self.int(stats, "transfers"))
+        totalTransfers = Int(Self.int(stats, "totalTransfers"))
+        let transferring = stats["transferring"] as? [[String: Any]] ?? []
+        files = transferring.map { item in
+            File(name: item["name"] as? String ?? "",
+                 size: Self.int(item, "size"),
+                 percentage: Int(Self.int(item, "percentage")),
+                 speed: Self.double(item, "speed"))
         }
     }
 }

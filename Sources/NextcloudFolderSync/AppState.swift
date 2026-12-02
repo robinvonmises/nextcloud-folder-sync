@@ -73,6 +73,8 @@ final class AppState: ObservableObject {
     @Published private(set) var needsForce: Set<UUID> = []
     /// Pairs where one side was emptied; value true = the local folder is empty.
     @Published private(set) var emptySide: [UUID: Bool] = [:]
+    /// Live transfer statistics of running syncs.
+    @Published private(set) var progress: [UUID: SyncProgress] = [:]
     private var applyEmptyNext: Set<UUID> = []
     /// Runs that should not show up in the UI (periodic background check).
     private var silentIDs: Set<UUID> = []
@@ -339,14 +341,27 @@ final class AppState: ObservableObject {
                           password: pw,
                           force: forceNext.remove(id) != nil || autoApplyDeletions)
         job.applyEmpty = applyEmptyNext.remove(id) != nil || autoApplyDeletions
+        job.onProgress = { snapshot in
+            Task { @MainActor [weak self] in self?.updateProgress(id, snapshot) }
+        }
         Task {
             let result = await Task.detached(priority: .utility) { job.run() }.value
             self.finish(id, result)
         }
     }
 
+    private func updateProgress(_ id: UUID, _ snapshot: SyncProgress) {
+        guard running.contains(id) else { return }
+        progress[id] = snapshot
+        // A silent background check that actually moves files becomes visible.
+        if snapshot.isTransferring, silentIDs.remove(id) != nil {
+            status[id] = .syncing
+        }
+    }
+
     private func finish(_ id: UUID, _ result: SyncResult) {
         running.remove(id)
+        progress[id] = nil
         let wasSilent = silentIDs.remove(id) != nil
         guard let index = pairs.firstIndex(where: { $0.id == id }) else { return }
         switch result {
@@ -406,7 +421,11 @@ final class AppState: ObservableObject {
     func statusText(_ id: UUID) -> String {
         switch status[id] ?? .idle {
         case .idle: return L("Waiting")
-        case .syncing: return L("Syncing …")
+        case .syncing:
+            if let p = progress[id], p.isTransferring {
+                return String(format: L("Syncing … %@"), Self.progressLine(p))
+            }
+            return L("Syncing …")
         case .ok(let date): return String(format: L("In sync (%@)"), Self.format(date))
         case .error(let message): return message
         }
@@ -428,6 +447,32 @@ final class AppState: ObservableObject {
         case .ok: return .green
         case .error: return .orange
         }
+    }
+
+    static func bytes(_ value: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+    }
+
+    static func speed(_ value: Double) -> String {
+        bytes(Int64(value)) + "/s"
+    }
+
+    /// "12 MB of 45 MB · 2.1 MB/s · 15 s left"
+    static func progressLine(_ p: SyncProgress) -> String {
+        var parts: [String] = []
+        if p.totalBytes > 0 {
+            parts.append(String(format: L("%@ of %@"), bytes(p.bytes), bytes(p.totalBytes)))
+        }
+        if p.speed > 0 { parts.append(speed(p.speed)) }
+        if let eta = p.eta, eta > 0 {
+            let f = DateComponentsFormatter()
+            f.unitsStyle = .abbreviated
+            f.maximumUnitCount = 2
+            if let text = f.string(from: eta) {
+                parts.append(String(format: L("%@ left"), text))
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     private static func format(_ date: Date) -> String {

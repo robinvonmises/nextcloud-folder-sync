@@ -8,10 +8,11 @@ struct NextcloudFolderSyncApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(state: state)
+            MenuPanel(state: state)
         } label: {
             Image(systemName: state.menuIcon)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -48,25 +49,126 @@ enum SettingsWindow {
     }
 }
 
-struct MenuContent: View {
+/// The panel that opens from the menu bar icon: status per folder and,
+/// while syncing, the files being transferred with progress and speed.
+struct MenuPanel: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        Text(verbatim: state.summary)
-        if !state.pairs.isEmpty {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: state.menuIcon)
+                    .font(.title2)
+                    .foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Nextcloud Folder Sync").font(.headline)
+                    Text(verbatim: state.summary).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            if !state.pairs.isEmpty {
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(state.pairs) { pair in
+                            PanelPairRow(pair: pair, state: state)
+                        }
+                    }
+                }
+                .frame(maxHeight: 420)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
             Divider()
-            ForEach(state.pairs) { pair in
-                Text(verbatim: "\(pair.displayName) – \(state.statusText(pair.id))")
+            HStack {
+                Button { state.syncAll() } label: { Label("Sync now", systemImage: "arrow.clockwise") }
+                    .disabled(!state.isConfigured || state.pairs.isEmpty)
+                Spacer()
+                Button { SettingsWindow.show() } label: { Image(systemName: "gearshape") }
+                    .help("Settings …")
+                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                    .help("Quit")
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(14)
+        .frame(width: 360)
+    }
+}
+
+private struct PanelPairRow: View {
+    let pair: SyncPair
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: state.symbol(for: pair.id))
+                    .foregroundStyle(state.color(for: pair.id))
+                    .frame(width: 16)
+                Text(verbatim: pair.displayName).fontWeight(.medium)
+                Spacer()
+                if progress == nil && !isError {
+                    Text(verbatim: state.statusText(pair.id))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            if let p = progress {
+                ProgressView(value: p.fraction)
+                    .progressViewStyle(.linear)
+                Text(verbatim: AppState.progressLine(p))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(p.files.prefix(6)) { file in
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: (file.name as NSString).lastPathComponent)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(file.name)
+                        Spacer(minLength: 4)
+                        Text(verbatim: "\(file.percentage) %")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: AppState.speed(file.speed))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 78, alignment: .trailing)
+                    }
+                    ProgressView(value: Double(file.percentage), total: 100)
+                        .progressViewStyle(.linear)
+                        .controlSize(.mini)
+                }
+                if p.files.count > 6 {
+                    Text(String(format: L("+ %lld more"), p.files.count - 6))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else if isError {
+                Text(verbatim: state.statusText(pair.id))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        Divider()
-        Button("Sync now") { state.syncAll() }
-            .keyboardShortcut("s")
-            .disabled(!state.isConfigured || state.pairs.isEmpty)
-        Button("Settings …") { SettingsWindow.show() }
-            .keyboardShortcut(",")
-        Divider()
-        Button("Quit") { NSApp.terminate(nil) }
-            .keyboardShortcut("q")
+    }
+
+    private var isError: Bool {
+        if case .error = state.status[pair.id] ?? .idle { return true }
+        return false
+    }
+
+    /// Only shown while files are actually moving.
+    private var progress: SyncProgress? {
+        guard let p = state.progress[pair.id], p.isTransferring,
+              case .syncing = state.status[pair.id] ?? .idle else { return nil }
+        return p
     }
 }
