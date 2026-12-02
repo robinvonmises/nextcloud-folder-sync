@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# Only the newest push matters; older queued builds are cancelled.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15
@@ -26,6 +31,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Never let an older, slower build overwrite a newer release.
+          HEAD_SHA=$(gh api "repos/${{ github.repository }}/commits/main" --jq .sha)
+          if [ "$HEAD_SHA" != "$GITHUB_SHA" ]; then
+            echo "Newer commit $HEAD_SHA exists on main – skipping release."
+            exit 0
+          fi
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest dist/NextcloudFolderSync.dmg \
             --target "$GITHUB_SHA" \
