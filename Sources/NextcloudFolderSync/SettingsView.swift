@@ -277,7 +277,7 @@ private struct ExcludesSheet: View {
                 Button("Add", action: addPattern)
                     .disabled(pattern.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            Text("Patterns apply at any depth: “*.tmp” excludes all .tmp files, “Cache” every file or folder named Cache. Photos libraries are always skipped. Excluded items that are already in Nextcloud stay there until you delete them yourself.")
+            Text("Patterns apply at any depth: “*.tmp” excludes all .tmp files, “Cache” every file or folder named Cache. App libraries (Photos, iMovie, Final Cut, Music) are always skipped. Excluded items that are already in Nextcloud stay there until you delete them yourself.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

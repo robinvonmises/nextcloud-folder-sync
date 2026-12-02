@@ -81,6 +81,7 @@ struct SyncJob {
         //   still empty folder. With nothing listed there is nothing to delete.
         if code != 0, pair.initialized,
            out.contains("Must run --resync") || out.contains("cannot find prior")
+            || out.contains("run --resync to recover") || out.contains("out of sync")
             || out.lowercased().contains("empty prior") {
             (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env, onStats: onProgress)
             log += "\n--- automatic resync ---\n" + out
@@ -116,8 +117,18 @@ struct SyncJob {
         return Self.failure(from: out)
     }
 
+    static let libraryExtensions = [
+        "photoslibrary", "imovielibrary", "fcpbundle", "musiclibrary",
+        "tvlibrary", "photoboothlibrary", "aplibrary", "migratedphotolibrary",
+    ]
+
     static func failure(from output: String) -> SyncResult {
         let lower = output.lowercased()
+        // Another rclone still holds the lock (e.g. from before an app restart);
+        // the lock expires by itself after --max-lock.
+        if lower.contains("lock file found") || lower.contains(".lck") {
+            return .retryLater(L("Previous run still active – retrying in a minute"))
+        }
         if lower.contains("429") || lower.contains("too many requests") {
             return .retryLater(L("Server is busy (429) – retrying in a minute"))
         }
@@ -145,7 +156,7 @@ struct SyncJob {
             "--suffix-keep-extension",
             "--create-empty-src-dirs",
             // Be gentle with the server, several folders may sync at once.
-            "--checkers", "4", "--transfers", "4", "--tpslimit", "10",
+            "--checkers", "8", "--transfers", "6",
             "--color", "NEVER",
             "-v",
             // JSON log lines carry live stats (files, speed) for the progress display.
@@ -166,9 +177,12 @@ struct SyncJob {
             "--exclude", "Icon\r",
             "--exclude", "~$*",
             "--exclude", ".~lock.*#",
-            // A Photos library can't be synced file by file (and macOS blocks access anyway).
-            "--exclude", "*.photoslibrary/**",
         ]
+        // App libraries are databases in a folder: syncing them file by file breaks them
+        // (and macOS blocks access to the Photos library anyway).
+        for ext in Self.libraryExtensions {
+            args += ["--exclude", "*.\(ext)/**"]
+        }
         for entry in pair.excludes {
             args += ["--exclude", Self.rclonePattern(entry)]
             // A name pattern should also cover folders of that name.
@@ -225,6 +239,7 @@ struct SyncJob {
         if stdin != nil { process.standardInput = input }
         do {
             try process.run()
+            RunningProcesses.add(process)
         } catch {
             return (-1, "rclone could not be started: \(error.localizedDescription)")
         }
@@ -248,6 +263,7 @@ struct SyncJob {
         }
         if !buffer.isEmpty { text += render(String(decoding: buffer, as: UTF8.self), onStats: onStats) }
         process.waitUntilExit()
+        RunningProcesses.remove(process)
         return (process.terminationStatus, text)
     }
 
@@ -379,6 +395,40 @@ struct SyncProgress: Equatable {
                  size: Self.int(item, "size"),
                  percentage: Int(Self.int(item, "percentage")),
                  speed: Self.double(item, "speed"))
+        }
+    }
+}
+
+/// Keeps track of rclone child processes so they end together with the app.
+enum RunningProcesses {
+    private static let lock = NSLock()
+    private static var processes: [ObjectIdentifier: Process] = [:]
+
+    static func add(_ p: Process) {
+        lock.lock(); processes[ObjectIdentifier(p)] = p; lock.unlock()
+    }
+
+    static func remove(_ p: Process) {
+        lock.lock(); processes[ObjectIdentifier(p)] = nil; lock.unlock()
+    }
+
+    static func terminateAll() {
+        lock.lock(); let all = Array(processes.values); lock.unlock()
+        for p in all where p.isRunning { p.terminate() }
+    }
+
+    /// At launch: stop rclone runs left over from a previous app instance
+    /// (e.g. after an update) and remove their now stale bisync locks.
+    static func cleanUpLeftovers() {
+        let kill = Process()
+        kill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        kill.arguments = ["-f", SyncJob.rclonePath + " (bisync|sync) "]
+        try? kill.run()
+        kill.waitUntilExit()
+        let dir = SyncJob.supportDir.appendingPathComponent("bisync")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in files where name.hasSuffix(".lck") {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
     }
 }

@@ -17,6 +17,10 @@ struct NextcloudFolderSyncApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        RunningProcesses.terminateAll()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task { @MainActor in
             let state = AppState.shared

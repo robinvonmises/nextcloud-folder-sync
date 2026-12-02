@@ -38,7 +38,9 @@ struct SyncPair: Codable, Identifiable, Equatable {
         guard path.count > root.count else { return false }
         let rel = String(path.dropFirst(root.count))   // starts with "/"
         let components = rel.split(separator: "/").map(String.init)
-        if components.contains(where: { $0.hasSuffix(".photoslibrary") }) { return true }
+        if components.contains(where: { c in SyncJob.libraryExtensions.contains { c.hasSuffix("." + $0) } }) {
+            return true
+        }
         for entry in excludes {
             if entry.hasPrefix("/") {
                 if entry.hasSuffix("/") {
@@ -123,6 +125,7 @@ final class AppState: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        RunningProcesses.cleanUpLeftovers()
         if defaults.object(forKey: "launchAtLoginConfigured") == nil {
             setLaunchAtLogin(true)
             defaults.set(true, forKey: "launchAtLoginConfigured")
