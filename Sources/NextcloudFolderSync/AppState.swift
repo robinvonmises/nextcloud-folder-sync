@@ -35,6 +35,9 @@ final class AppState: ObservableObject {
     private var password: String?
     private var running: Set<UUID> = []
     private var pending: Set<UUID> = []
+    /// Pairs waiting for a free slot; at most `maxConcurrent` rclone runs at a time.
+    private var queued: [UUID] = []
+    private let maxConcurrent = 2
     private var forceNext: Set<UUID> = []
     private var lastEtag: [UUID: String] = [:]
     private var debounce: [UUID: DispatchWorkItem] = [:]
@@ -159,6 +162,7 @@ final class AppState: ObservableObject {
     func removePair(_ id: UUID) {
         pairs.removeAll { $0.id == id }
         status[id] = nil
+        queued.removeAll { $0 == id }
         needsForce.remove(id)
         lastEtag[id] = nil
         savePairs()
@@ -247,6 +251,11 @@ final class AppState: ObservableObject {
             pending.insert(id)
             return
         }
+        if running.count >= maxConcurrent {
+            if !queued.contains(id) { queued.append(id) }
+            return
+        }
+        queued.removeAll { $0 == id }
         running.insert(id)
         status[id] = .syncing
         let job = SyncJob(pair: pair,
@@ -275,9 +284,15 @@ final class AppState: ObservableObject {
         case .failure(let message, let force):
             status[id] = .error(message)
             if force { needsForce.insert(id) }
+        case .retryLater(let message):
+            status[id] = .error(message)
+            scheduleSync(id, delay: 60)
         }
         if pending.remove(id) != nil {
             scheduleSync(id, delay: 1)
+        }
+        while running.count < maxConcurrent, !queued.isEmpty {
+            requestSync(queued.removeFirst())
         }
     }
 

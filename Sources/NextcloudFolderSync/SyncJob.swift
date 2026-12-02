@@ -3,6 +3,8 @@ import Foundation
 enum SyncResult {
     case success
     case failure(String, needsForce: Bool)
+    /// Temporary problem (server throttling, offline): try again automatically.
+    case retryLater(String)
 }
 
 /// One run of `rclone bisync` for one folder pair. Runs off the main thread.
@@ -58,7 +60,7 @@ struct SyncJob {
             log += out
             if code != 0 {
                 SyncLog.write(log, pair: pair)
-                return .failure(Self.summarize(out), needsForce: false)
+                return Self.failure(from: out)
             }
         }
 
@@ -83,7 +85,24 @@ struct SyncJob {
         if out.contains("too many deletes") {
             return .failure(L("Safety stop: unusually many deletions"), needsForce: true)
         }
-        return .failure(Self.summarize(out), needsForce: false)
+        return Self.failure(from: out)
+    }
+
+    static func failure(from output: String) -> SyncResult {
+        let lower = output.lowercased()
+        if lower.contains("429") || lower.contains("too many requests") {
+            return .retryLater(L("Server is busy (429) – retrying in a minute"))
+        }
+        if isNetworkError(lower) {
+            return .retryLater(L("Server not reachable – retrying in a minute"))
+        }
+        return .failure(summarize(output), needsForce: false)
+    }
+
+    static func isNetworkError(_ lower: String) -> Bool {
+        lower.contains("no such host") || lower.contains("connection refused")
+            || lower.contains("network is unreachable") || lower.contains("i/o timeout")
+            || lower.contains("dial tcp") || lower.contains("connection reset")
     }
 
     private func bisyncArgs(remote: String, resync: Bool) -> [String] {
@@ -97,6 +116,8 @@ struct SyncJob {
             "--conflict-suffix", "conflict",
             "--suffix-keep-extension",
             "--create-empty-src-dirs",
+            // Be gentle with the server, several folders may sync at once.
+            "--checkers", "4", "--transfers", "4", "--tpslimit", "10",
             "--exclude", ".DS_Store",
             "--exclude", "._*",
             "--exclude", ".localized",
@@ -153,9 +174,7 @@ struct SyncJob {
         if lower.contains("401") || lower.contains("unauthorized") {
             return L("Login failed – check the app password")
         }
-        if lower.contains("no such host") || lower.contains("connection refused")
-            || lower.contains("network is unreachable") || lower.contains("i/o timeout")
-            || lower.contains("dial tcp") {
+        if isNetworkError(lower) {
             return L("Server not reachable")
         }
         if lower.contains("operation not permitted") {

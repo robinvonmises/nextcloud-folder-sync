@@ -50,3 +50,5 @@
 "Path inside your Nextcloud. If it doesn’t exist yet, it will be created. The first sync merges both sides – nothing is deleted." = "Pfad innerhalb deiner Nextcloud. Gibt es ihn noch nicht, wird er angelegt. Beim ersten Abgleich werden beide Seiten zusammengeführt – dabei wird nichts gelöscht.";
 "Cancel" = "Abbrechen";
 "Connect" = "Verbinden";
+"Server is busy (429) – retrying in a minute" = "Server ausgelastet (429) – neuer Versuch in einer Minute";
+"Server not reachable – retrying in a minute" = "Server nicht erreichbar – neuer Versuch in einer Minute";
