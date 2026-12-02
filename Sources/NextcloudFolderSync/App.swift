@@ -1,22 +1,22 @@
 import SwiftUI
 import AppKit
+import Combine
 
 @main
 struct NextcloudFolderSyncApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @ObservedObject private var state = AppState.shared
 
+    // The menu bar item is a classic NSStatusItem + NSPopover (see
+    // StatusBarController): unlike MenuBarExtra windows, a popover also
+    // shrinks when its content gets smaller.
     var body: some Scene {
-        MenuBarExtra {
-            MenuPanel(state: state)
-        } label: {
-            Image(systemName: state.menuIcon)
-        }
-        .menuBarExtraStyle(.window)
+        Settings { EmptyView() }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusBar: StatusBarController?
+
     func applicationWillTerminate(_ notification: Notification) {
         RunningProcesses.terminateAll()
     }
@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task { @MainActor in
             let state = AppState.shared
+            self.statusBar = StatusBarController(state: state)
             state.start()
             Updater.shared.start()
             if !state.isConfigured || state.pairs.isEmpty {
@@ -112,41 +113,58 @@ struct MenuPanel: View {
         .padding(14)
         .frame(width: 360)
         .fixedSize(horizontal: false, vertical: true)
-        .background(PanelSizeFollower())
     }
 }
 
-/// MenuBarExtra windows grow with their content but never shrink back,
-/// leaving an empty glass area once a sync with file details finishes.
-/// This keeps the window exactly as tall as the panel, anchored at the top.
-private struct PanelSizeFollower: NSViewRepresentable {
-    final class Tracker: NSView {
-        override func layout() {
-            super.layout()
-            fit()
-        }
+/// Menu bar icon with a popover that always fits its content.
+@MainActor
+final class StatusBarController: NSObject {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let popover = NSPopover()
+    private var subscription: AnyCancellable?
+    private var currentIcon = ""
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            fit()
-        }
+    init(state: AppState) {
+        super.init()
+        let host = NSHostingController(rootView: MenuPanel(state: state))
+        host.sizingOptions = .preferredContentSize   // popover follows the panel's size
+        popover.contentViewController = host
+        popover.behavior = .transient
+        popover.animates = true
 
-        func fit() {
-            guard let window, let content = window.contentView else { return }
-            // The tracker sits behind the panel and has exactly its size.
-            let wanted = bounds.height
-            let current = content.frame.height
-            guard wanted > 1, abs(wanted - current) > 0.5 else { return }
-            var frame = window.frame
-            let delta = wanted - current
-            frame.origin.y -= delta        // keep the top edge under the menu bar
-            frame.size.height += delta
-            DispatchQueue.main.async { window.setFrame(frame, display: true, animate: false) }
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(toggle)
+        }
+        setIcon(state.menuIcon)
+        subscription = state.objectWillChange.sink { [weak self] _ in
+            // objectWillChange fires before the change – read the value afterwards.
+            DispatchQueue.main.async { self?.setIcon(AppState.shared.menuIcon) }
         }
     }
 
-    func makeNSView(context: Context) -> Tracker { Tracker() }
-    func updateNSView(_ nsView: Tracker, context: Context) { nsView.needsLayout = true }
+    private func setIcon(_ name: String) {
+        guard name != currentIcon else { return }
+        currentIcon = name
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: "Nextcloud Folder Sync")
+        image?.isTemplate = true
+        item.button?.image = image
+    }
+
+    @objc private func toggle() {
+        guard let button = item.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+    }
+
+    func close() {
+        popover.performClose(nil)
+    }
 }
 
 private struct PanelPairRow: View {
