@@ -71,6 +71,9 @@ final class AppState: ObservableObject {
     @Published private(set) var pairs: [SyncPair]
     @Published private(set) var status: [UUID: PairStatus] = [:]
     @Published private(set) var needsForce: Set<UUID> = []
+    /// Pairs where one side was emptied; value true = the local folder is empty.
+    @Published private(set) var emptySide: [UUID: Bool] = [:]
+    private var applyEmptyNext: Set<UUID> = []
 
     private let defaults = UserDefaults.standard
     private var password: String?
@@ -205,6 +208,7 @@ final class AppState: ObservableObject {
         status[id] = nil
         queued.removeAll { $0 == id }
         needsForce.remove(id)
+        emptySide[id] = nil
         lastEtag[id] = nil
         savePairs()
         restartWatcher()
@@ -237,7 +241,7 @@ final class AppState: ObservableObject {
         watcher.start(paths: Array(watchedRoots.values))
     }
 
-    static func realPath(_ path: String) -> String {
+    nonisolated static func realPath(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
@@ -296,10 +300,11 @@ final class AppState: ObservableObject {
         for pair in pairs { requestSync(pair.id) }
     }
 
-    func requestSync(_ id: UUID, force: Bool = false) {
+    func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false) {
         guard isConfigured, let base = davBase, let pw = password,
               let pair = pairs.first(where: { $0.id == id }) else { return }
         if force { forceNext.insert(id) }
+        if applyEmpty { applyEmptyNext.insert(id) }
         if running.contains(id) {
             pending.insert(id)
             return
@@ -311,11 +316,12 @@ final class AppState: ObservableObject {
         queued.removeAll { $0 == id }
         running.insert(id)
         status[id] = .syncing
-        let job = SyncJob(pair: pair,
+        var job = SyncJob(pair: pair,
                           davURL: base.absoluteString,
                           user: username,
                           password: pw,
                           force: forceNext.remove(id) != nil)
+        job.applyEmpty = applyEmptyNext.remove(id) != nil
         Task {
             let result = await Task.detached(priority: .utility) { job.run() }.value
             self.finish(id, result)
@@ -333,10 +339,16 @@ final class AppState: ObservableObject {
             }
             status[id] = .ok(Date())
             needsForce.remove(id)
+            emptySide[id] = nil
             refreshEtag(id)
         case .failure(let message, let force):
             status[id] = .error(message)
             if force { needsForce.insert(id) }
+        case .emptySide(let local):
+            emptySide[id] = local
+            status[id] = .error(local
+                ? L("The folder on this Mac is empty. Empty it in Nextcloud too?")
+                : L("The folder in Nextcloud is empty. Empty it on this Mac too?"))
         case .retryLater(let message):
             status[id] = .error(message)
             scheduleSync(id, delay: 60)

@@ -159,6 +159,12 @@ private struct PairRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if let local = state.emptySide[pair.id] {
+                    Button(local ? L("Empty in Nextcloud too") : L("Move files on this Mac to the Trash")) {
+                        state.requestSync(pair.id, applyEmpty: true)
+                    }
+                    .controlSize(.small)
+                }
                 if state.needsForce.contains(pair.id) {
                     Button("Apply deletions anyway") { state.requestSync(pair.id, force: true) }
                         .controlSize(.small)

@@ -65,3 +65,7 @@
 "Exclude" = "Ausschließen";
 "Choose subfolders or files that should not be synced." = "Wähle Unterordner oder Dateien, die nicht synchronisiert werden sollen.";
 "Only items inside the synced folder can be excluded." = "Nur Inhalte des synchronisierten Ordners können ausgeschlossen werden.";
+"The folder on this Mac is empty. Empty it in Nextcloud too?" = "Der Ordner auf dem Mac ist leer. Soll er auch in Nextcloud geleert werden?";
+"The folder in Nextcloud is empty. Empty it on this Mac too?" = "Der Ordner in Nextcloud ist leer. Soll er auch auf dem Mac geleert werden?";
+"Empty in Nextcloud too" = "Auch in Nextcloud leeren";
+"Move files on this Mac to the Trash" = "Dateien auf dem Mac in den Papierkorb legen";

@@ -5,6 +5,9 @@ enum SyncResult {
     case failure(String, needsForce: Bool)
     /// Temporary problem (server throttling, offline): try again automatically.
     case retryLater(String)
+    /// One side was emptied completely. bisync refuses that as a safety measure,
+    /// so the user has to confirm. `local` = the folder on this Mac is the empty one.
+    case emptySide(local: Bool)
 }
 
 /// One run of `rclone bisync` for one folder pair. Runs off the main thread.
@@ -14,6 +17,8 @@ struct SyncJob {
     let user: String
     let password: String
     let force: Bool
+    /// User confirmed that an emptied side should be mirrored to the other one.
+    var applyEmpty = false
 
     static var rclonePath: String {
         Bundle.main.path(forResource: "rclone", ofType: nil) ?? "/opt/homebrew/bin/rclone"
@@ -82,6 +87,27 @@ struct SyncJob {
         SyncLog.write(log, pair: pair)
 
         if code == 0 { return .success }
+
+        let lower = out.lowercased()
+        let localEmpty = lower.contains("empty current path1 listing")
+        let remoteEmpty = lower.contains("empty current path2 listing")
+        if localEmpty || remoteEmpty {
+            guard applyEmpty else { return .emptySide(local: localEmpty) }
+            if localEmpty {
+                // Make Nextcloud match the empty local folder (excluded items stay).
+                // Deleted files remain in the Nextcloud trash bin.
+                let (c, o) = Self.rclone(["sync", pair.localPath, remote, "--color", "NEVER", "-v"] + filterArgs(), env: env)
+                log += "\n--- empty Nextcloud folder (confirmed) ---\n" + o
+                if c != 0 { SyncLog.write(log, pair: pair); return Self.failure(from: o) }
+            } else {
+                log += "\n--- move local files to Trash (confirmed) ---\n" + trashLocalContents()
+            }
+            (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env)
+            log += "\n--- resync ---\n" + out
+            SyncLog.write(log, pair: pair)
+            return code == 0 ? .success : Self.failure(from: out)
+        }
+
         if out.contains("too many deletes") {
             return .failure(L("Safety stop: unusually many deletions"), needsForce: true)
         }
@@ -118,17 +144,27 @@ struct SyncJob {
             "--create-empty-src-dirs",
             // Be gentle with the server, several folders may sync at once.
             "--checkers", "4", "--transfers", "4", "--tpslimit", "10",
+            "--color", "NEVER",
+            "-v",
+        ]
+        args += filterArgs()
+        if resync { args += ["--resync", "--resync-mode", "newer"] }
+        if force { args.append("--force") }
+        return args
+    }
+
+    /// Built-in and user exclusions, shared by bisync and sync.
+    private func filterArgs() -> [String] {
+        var args = [
             "--exclude", ".DS_Store",
             "--exclude", "._*",
             "--exclude", ".localized",
             "--exclude", "Icon\r",
             "--exclude", "~$*",
             "--exclude", ".~lock.*#",
-            "--color", "NEVER",
-            "-v",
+            // A Photos library can't be synced file by file (and macOS blocks access anyway).
+            "--exclude", "*.photoslibrary/**",
         ]
-        // A Photos library can't be synced file by file (and macOS blocks access anyway).
-        args += ["--exclude", "*.photoslibrary/**"]
         for entry in pair.excludes {
             args += ["--exclude", Self.rclonePattern(entry)]
             // A name pattern should also cover folders of that name.
@@ -136,9 +172,27 @@ struct SyncJob {
                 args += ["--exclude", entry + "/**"]
             }
         }
-        if resync { args += ["--resync", "--resync-mode", "newer"] }
-        if force { args.append("--force") }
         return args
+    }
+
+    /// Moves everything in the local folder (except excluded items) to the Trash.
+    private func trashLocalContents() -> String {
+        let root = AppState.realPath(pair.localPath)
+        let fm = FileManager.default
+        var report = ""
+        let names = (try? fm.contentsOfDirectory(atPath: root)) ?? []
+        for name in names {
+            if name == ".DS_Store" || name == ".localized" || name.hasPrefix("._") || name == "Icon\r" { continue }
+            let path = root + "/" + name
+            if pair.isExcluded(path, root: root) { continue }
+            do {
+                try fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                report += "trashed: \(name)\n"
+            } catch {
+                report += "could not trash \(name): \(error.localizedDescription)\n"
+            }
+        }
+        return report
     }
 
     // MARK: rclone helpers
