@@ -30,7 +30,7 @@ So there is no supported way to, say, keep your **Desktop** or a project folder 
 - ⚡️ **Near real-time**: local changes are uploaded a few seconds after they happen (FSEvents); server changes are picked up within about a minute through a lightweight ETag check
 - 🤝 **Conflict-safe**: the newer file wins, the other one is kept as `name.conflict1.ext`, so nothing is silently lost
 - 🛑 **Safety stop**: if an unusually large share of files would be deleted, the app pauses and asks first
-- 🔑 App password stored in the **macOS keychain**
+- 🔑 Uses a revocable Nextcloud **app password**, stored in a file only your user can read (no keychain prompts after updates, see below)
 - 🚀 Starts at login and lives quietly in the **menu bar**
 - 📦 **Batteries included**: [rclone](https://rclone.org) is bundled, so there's no Homebrew and no Terminal
 - 🔄 **Built-in updater**: new builds are installed automatically from the GitHub release, so no “Open Anyway” after updates
@@ -78,6 +78,7 @@ The app uses its own empty rclone config and passes the connection through envir
 - Folders inside `~/Library/CloudStorage` and symlinks are refused on purpose.
 - Removing a folder pair only stops syncing. Files stay on both sides.
 - Builds are signed with a self-signed certificate (not notarized by Apple). Only the very first install needs **Open Anyway**; updates come through the built-in updater, which only accepts builds signed with the same certificate.
+- Why not the keychain? Without a paid Apple developer account, macOS ties keychain entries to each individual build, so every update would ask for the keychain password. The app password is therefore stored in `~/Library/Application Support/NextcloudFolderSync/credentials` (mode 600), like `rclone.conf`. You can revoke it any time in Nextcloud.
 - Full Disk Access is only needed for specially protected locations such as the Photos library. macOS doesn't let apps enable it themselves; *Settings → Access* opens the right pane.
 - When something goes wrong, **Settings → Show logs** opens the full rclone output.
 

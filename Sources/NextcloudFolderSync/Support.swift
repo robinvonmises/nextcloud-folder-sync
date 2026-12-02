@@ -100,3 +100,38 @@ enum Keychain {
         }
     }
 }
+
+/// Where the app password lives.
+///
+/// Without a paid Apple developer account, the keychain ties its entries to
+/// the exact build, so every update would ask for the keychain password.
+/// The app password is therefore kept in a file only this user can read
+/// (mode 600, like rclone.conf). It is a Nextcloud *app* password that can be
+/// revoked at any time in Nextcloud. Older versions stored it in the keychain;
+/// it is moved over once.
+enum CredentialStore {
+    private static var file: URL {
+        SyncJob.supportDir.appendingPathComponent("credentials")
+    }
+
+    static func load() -> String? {
+        if let data = try? Data(contentsOf: file),
+           let decoded = Data(base64Encoded: data),
+           let value = String(data: decoded, encoding: .utf8), !value.isEmpty {
+            return value
+        }
+        // One-time migration from the keychain (may ask one last time).
+        if let old = Keychain.password, !old.isEmpty {
+            save(old)
+            return old
+        }
+        return nil
+    }
+
+    static func save(_ value: String) {
+        let data = Data(value.utf8).base64EncodedData()
+        let fm = FileManager.default
+        try? fm.removeItem(at: file)
+        fm.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
+    }
+}

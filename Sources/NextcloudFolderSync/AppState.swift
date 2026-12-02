@@ -112,7 +112,7 @@ final class AppState: ObservableObject {
         } else {
             pairs = []
         }
-        password = Keychain.password
+        password = CredentialStore.load()
         autoApplyDeletions = defaults.object(forKey: "autoApplyDeletions") as? Bool ?? true
         // Built-in filters changed (app libraries are no longer skipped):
         // merge every folder once more so nothing turns into a conflict copy.
@@ -185,7 +185,7 @@ final class AppState: ObservableObject {
         defaults.set(server, forKey: "serverURL")
         defaults.set(user, forKey: "username")
         if !newPassword.isEmpty {
-            Keychain.password = newPassword
+            CredentialStore.save(newPassword)
             password = newPassword
         }
         if changed {
