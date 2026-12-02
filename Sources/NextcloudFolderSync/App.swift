@@ -52,21 +52,21 @@ struct MenuContent: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        Text(state.summary)
+        Text(verbatim: state.summary)
         if !state.pairs.isEmpty {
             Divider()
             ForEach(state.pairs) { pair in
-                Text("\(pair.displayName) – \(state.statusText(pair.id))")
+                Text(verbatim: "\(pair.displayName) – \(state.statusText(pair.id))")
             }
         }
         Divider()
-        Button("Jetzt synchronisieren") { state.syncAll() }
+        Button("Sync now") { state.syncAll() }
             .keyboardShortcut("s")
             .disabled(!state.isConfigured || state.pairs.isEmpty)
-        Button("Einstellungen …") { SettingsWindow.show() }
+        Button("Settings …") { SettingsWindow.show() }
             .keyboardShortcut(",")
         Divider()
-        Button("Beenden") { NSApp.terminate(nil) }
+        Button("Quit") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
 }

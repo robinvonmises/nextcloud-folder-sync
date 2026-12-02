@@ -36,10 +36,10 @@ struct SyncJob {
     func run() -> SyncResult {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: pair.localPath, isDirectory: &isDir), isDir.boolValue else {
-            return .failure("Lokaler Ordner nicht gefunden", needsForce: false)
+            return .failure(L("Local folder not found"), needsForce: false)
         }
         guard let obscured = Self.obscure(password) else {
-            return .failure("Interner Fehler: rclone startet nicht", needsForce: false)
+            return .failure(L("Internal error: rclone does not start"), needsForce: false)
         }
 
         var env = ProcessInfo.processInfo.environment
@@ -81,7 +81,7 @@ struct SyncJob {
 
         if code == 0 { return .success }
         if out.contains("too many deletes") {
-            return .failure("Sicherheitsstopp: ungewöhnlich viele Löschungen", needsForce: true)
+            return .failure(L("Safety stop: unusually many deletions"), needsForce: true)
         }
         return .failure(Self.summarize(out), needsForce: false)
     }
@@ -126,7 +126,7 @@ struct SyncJob {
         do {
             try process.run()
         } catch {
-            return (-1, "rclone konnte nicht gestartet werden: \(error.localizedDescription)")
+            return (-1, "rclone could not be started: \(error.localizedDescription)")
         }
         if let text = stdin {
             input.fileHandleForWriting.write(Data(text.utf8))
@@ -151,21 +151,21 @@ struct SyncJob {
     static func summarize(_ output: String) -> String {
         let lower = output.lowercased()
         if lower.contains("401") || lower.contains("unauthorized") {
-            return "Anmeldung fehlgeschlagen – App-Passwort prüfen"
+            return L("Login failed – check the app password")
         }
         if lower.contains("no such host") || lower.contains("connection refused")
             || lower.contains("network is unreachable") || lower.contains("i/o timeout")
             || lower.contains("dial tcp") {
-            return "Server nicht erreichbar"
+            return L("Server not reachable")
         }
         if lower.contains("operation not permitted") {
-            return "Kein Zugriff auf den Ordner – Datenschutz-Einstellungen prüfen"
+            return L("No access to the folder – check Privacy & Security settings")
         }
         let lines = output.split(separator: "\n").map(String.init)
         let line = lines.last(where: { $0.contains("critical error") })
             ?? lines.first(where: { $0.contains("ERROR") || $0.contains("CRITICAL") })
             ?? lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-            ?? "Unbekannter Fehler"
+            ?? L("Unknown error")
         var cleaned = line.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
         cleaned = cleaned.replacingOccurrences(
             of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+\s*:\s*"#,

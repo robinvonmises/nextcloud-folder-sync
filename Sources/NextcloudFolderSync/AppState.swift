@@ -130,18 +130,18 @@ final class AppState: ObservableObject {
 
     func testConnection() async -> (ok: Bool, message: String) {
         guard let url = davBase, let pw = password, !pw.isEmpty else {
-            return (false, "Angaben unvollständig")
+            return (false, L("Incomplete details"))
         }
         do {
             let (code, _) = try await WebDAV.propfind(url: url, user: username, password: pw)
             switch code {
-            case 207: return (true, "Verbindung ok")
-            case 401: return (false, "Benutzername oder App-Passwort falsch")
-            case 404: return (false, "Benutzer auf dem Server nicht gefunden")
-            default: return (false, "Server antwortet mit Status \(code)")
+            case 207: return (true, L("Connection OK"))
+            case 401: return (false, L("Wrong user name or app password"))
+            case 404: return (false, L("User not found on server"))
+            default: return (false, String(format: L("Server responded with status %lld"), code))
             }
         } catch {
-            return (false, "Server nicht erreichbar")
+            return (false, L("Server not reachable"))
         }
     }
 
@@ -294,20 +294,20 @@ final class AppState: ObservableObject {
     }
 
     var summary: String {
-        if !isConfigured { return "Nicht eingerichtet" }
-        if pairs.isEmpty { return "Keine Ordner ausgewählt" }
+        if !isConfigured { return L("Not set up") }
+        if pairs.isEmpty { return L("No folders selected") }
         let values = pairs.map { status[$0.id] ?? .idle }
         let errors = values.filter { if case .error = $0 { return true } else { return false } }.count
-        if errors > 0 { return errors == 1 ? "1 Ordner mit Problem" : "\(errors) Ordner mit Problemen" }
-        if values.contains(.syncing) { return "Synchronisiert …" }
-        return "Alles synchron"
+        if errors > 0 { return errors == 1 ? L("1 folder with a problem") : String(format: L("%lld folders with problems"), errors) }
+        if values.contains(.syncing) { return L("Syncing …") }
+        return L("Everything in sync")
     }
 
     func statusText(_ id: UUID) -> String {
         switch status[id] ?? .idle {
-        case .idle: return "Wartet"
-        case .syncing: return "Synchronisiert …"
-        case .ok(let date): return "Synchron (\(Self.format(date)))"
+        case .idle: return L("Waiting")
+        case .syncing: return L("Syncing …")
+        case .ok(let date): return String(format: L("In sync (%@)"), Self.format(date))
         case .error(let message): return message
         }
     }
@@ -332,11 +332,11 @@ final class AppState: ObservableObject {
 
     private static func format(_ date: Date) -> String {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "de_DE")
         if Calendar.current.isDateInToday(date) {
-            f.dateFormat = "HH:mm"
+            f.dateStyle = .none
+            f.timeStyle = .short
         } else {
-            f.dateFormat = "dd.MM. HH:mm"
+            f.setLocalizedDateFormatFromTemplate("ddMMjjmm")
         }
         return f.string(from: date)
     }

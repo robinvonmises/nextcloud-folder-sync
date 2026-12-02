@@ -22,13 +22,13 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Nextcloud-Konto") {
+            Section("Nextcloud account") {
                 TextField("Server", text: $server, prompt: Text("https://cloud.example.com"))
-                TextField("Benutzername", text: $user)
-                SecureField("App-Passwort", text: $password,
-                            prompt: Text(state.hasPassword ? "gespeichert – nur zum Ändern ausfüllen" : ""))
+                TextField("User name", text: $user)
+                SecureField("App password", text: $password,
+                            prompt: state.hasPassword ? Text("saved – fill in only to change") : nil)
                 HStack(spacing: 10) {
-                    Button("Speichern & testen") { saveAccount() }
+                    Button("Save & test") { saveAccount() }
                         .disabled(server.isEmpty || user.isEmpty || testing
                                   || (password.isEmpty && !state.hasPassword))
                     if testing { ProgressView().controlSize(.small) }
@@ -37,29 +37,29 @@ struct SettingsView: View {
                             .foregroundStyle(testOK ? .green : .red)
                     }
                 }
-                Text("App-Passwort anlegen: Nextcloud im Browser → Persönliche Einstellungen → Sicherheit → „Neues App-Passwort erstellen“.")
+                Text("Create an app password: Nextcloud in the browser → Personal settings → Security → “Create new app password”.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Synchronisierte Ordner") {
+            Section("Synced folders") {
                 if state.pairs.isEmpty {
-                    Text("Noch keine Ordner verbunden.")
+                    Text("No folders connected yet.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(state.pairs) { pair in
                     PairRow(pair: pair, state: state)
                 }
-                Button("Ordner hinzufügen …") { chooseFolder() }
+                Button("Add folder …") { chooseFolder() }
                     .disabled(!state.isConfigured)
             }
 
             Section {
-                Toggle("Beim Anmelden automatisch starten", isOn: $launchAtLogin)
+                Toggle("Start automatically at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { value in state.setLaunchAtLogin(value) }
-                Button("Protokolle anzeigen") { NSWorkspace.shared.open(SyncLog.dir) }
+                Button("Show logs") { NSWorkspace.shared.open(SyncLog.dir) }
             } footer: {
-                Text("Änderungen auf dem Mac werden nach wenigen Sekunden hochgeladen, Änderungen auf dem Server spätestens nach etwa einer Minute geholt. Bei Konflikten gewinnt die neuere Datei; die ältere bleibt als „Name.conflict1“ erhalten.")
+                Text("Changes on this Mac are uploaded within seconds, changes on the server are fetched within about a minute. In a conflict the newer file wins; the older one is kept as “name.conflict1”.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -76,7 +76,7 @@ struct SettingsView: View {
                 state.addPair(local: item.local, remote: remote)
             }
         }
-        .alert("Ordner nicht möglich", isPresented: Binding(
+        .alert("Folder not possible", isPresented: Binding(
             get: { warning != nil }, set: { if !$0 { warning = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -106,23 +106,23 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.prompt = "Auswählen"
-        panel.message = "Welcher Ordner auf diesem Mac soll synchronisiert werden?"
+        panel.prompt = L("Choose")
+        panel.message = L("Which folder on this Mac should be synced?")
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let path = url.path
 
         if let type = (try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType,
            type == .typeSymbolicLink {
-            warning = "„\(url.lastPathComponent)“ ist nur ein Verweis (Symlink) auf einen anderen Ort. Ersetze ihn zuerst durch einen echten Ordner."
+            warning = String(format: L("“%@” is only a link (symlink) to another location. Replace it with a real folder first."), url.lastPathComponent)
             return
         }
         if AppState.realPath(path).contains("/Library/CloudStorage/") {
-            warning = "Dieser Ordner liegt im Bereich „Orte“ eines Cloud-Anbieters. Wähle einen normalen Ordner auf dem Mac."
+            warning = L("This folder is inside a cloud provider’s “Locations” area. Choose a regular folder on this Mac.")
             return
         }
         if state.containsPair(local: path) {
-            warning = "Dieser Ordner wird bereits synchronisiert."
+            warning = L("This folder is already being synced.")
             return
         }
         newPair = NewPair(local: path, suggestedRemote: url.lastPathComponent)
@@ -140,25 +140,25 @@ private struct PairRow: View {
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text((pair.localPath as NSString).abbreviatingWithTildeInPath)
-                Text("↔ Nextcloud: /\(pair.remotePath)")
+                Text(verbatim: "↔ Nextcloud: /\(pair.remotePath)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(state.statusText(pair.id))
+                Text(verbatim: state.statusText(pair.id))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                 if state.needsForce.contains(pair.id) {
-                    Button("Löschungen trotzdem übernehmen") { state.requestSync(pair.id, force: true) }
+                    Button("Apply deletions anyway") { state.requestSync(pair.id, force: true) }
                         .controlSize(.small)
                 }
             }
             Spacer()
             Button { state.requestSync(pair.id) } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
-                .help("Jetzt synchronisieren")
+                .help("Sync now")
             Button { state.removePair(pair.id) } label: { Image(systemName: "minus.circle") }
                 .buttonStyle(.borderless)
-                .help("Verbindung entfernen – die Dateien bleiben auf beiden Seiten erhalten")
+                .help("Remove connection – files stay on both sides")
         }
         .padding(.vertical, 2)
     }
@@ -182,18 +182,18 @@ private struct AddPairSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Ordner verbinden").font(.headline)
-            LabeledContent("Auf diesem Mac", value: (local as NSString).abbreviatingWithTildeInPath)
-            TextField("In Nextcloud", text: $remote, prompt: Text("z. B. Desktop oder Fotos/2026"))
-            Text("Pfad innerhalb deiner Nextcloud. Gibt es ihn noch nicht, wird er angelegt. Beim ersten Abgleich werden beide Seiten zusammengeführt – dabei wird nichts gelöscht.")
+            Text("Connect folder").font(.headline)
+            LabeledContent("On this Mac", value: (local as NSString).abbreviatingWithTildeInPath)
+            TextField("In Nextcloud", text: $remote, prompt: Text("e.g. Desktop or Photos/2026"))
+            Text("Path inside your Nextcloud. If it doesn’t exist yet, it will be created. The first sync merges both sides – nothing is deleted.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Abbrechen") { dismiss() }
+                Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Verbinden") {
+                Button("Connect") {
                     onAdd(cleaned)
                     dismiss()
                 }

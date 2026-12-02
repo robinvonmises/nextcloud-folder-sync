@@ -24,6 +24,19 @@ cp "$BIN" "$APP/Contents/MacOS/$EXE"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
 
+echo "==> Localizations"
+for f in Resources/*.lproj/*.strings; do plutil -lint "$f"; done
+cp -R Resources/*.lproj "$APP/Contents/Resources/"
+
+echo "==> App icon"
+ICONSET="$WORK/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+  sips -z $size $size Resources/AppIcon.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  sips -z $((size*2)) $((size*2)) Resources/AppIcon.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
 echo "==> Fetching rclone"
 for arch in arm64 amd64; do
   curl -fsSL -o "$WORK/rclone-$arch.zip" "https://downloads.rclone.org/rclone-current-osx-$arch.zip"

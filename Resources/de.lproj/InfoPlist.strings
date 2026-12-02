@@ -1,0 +1,3 @@
+"NSDesktopFolderUsageDescription" = "Damit der Schreibtisch mit Nextcloud synchronisiert werden kann.";
+"NSDocumentsFolderUsageDescription" = "Damit Ordner in „Dokumente“ mit Nextcloud synchronisiert werden können.";
+"NSDownloadsFolderUsageDescription" = "Damit Ordner in „Downloads“ mit Nextcloud synchronisiert werden können.";

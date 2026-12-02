@@ -30,4 +30,4 @@ jobs:
           gh release create latest dist/NextcloudFolderSync.dmg \
             --target "$GITHUB_SHA" \
             --title "Nextcloud Folder Sync (Build ${{ github.run_number }})" \
-            --notes "Automatischer Build von ${GITHUB_SHA::7}. DMG öffnen, App nach „Programme“ ziehen."
+            --notes "Automatic build of ${GITHUB_SHA::7}. Open the DMG and drag the app to Applications. First launch: System Settings → Privacy & Security → Open Anyway."

@@ -2,6 +2,11 @@ import Foundation
 import CoreServices
 import Security
 
+/// Localized string from Contents/Resources/<lang>.lproj/Localizable.strings.
+func L(_ key: String) -> String {
+    NSLocalizedString(key, comment: "")
+}
+
 /// Watches local folders via FSEvents and reports changed paths.
 final class FolderWatcher {
     var onChange: (([String]) -> Void)?

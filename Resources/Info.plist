@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>de</string>
+    <string>en</string>
     <key>CFBundleExecutable</key>
     <string>NextcloudFolderSync</string>
     <key>CFBundleIdentifier</key>
@@ -12,6 +12,13 @@
     <string>Nextcloud Folder Sync</string>
     <key>CFBundleDisplayName</key>
     <string>Nextcloud Folder Sync</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>de</string>
+    </array>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -25,10 +32,10 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSDesktopFolderUsageDescription</key>
-    <string>Damit der Schreibtisch mit Nextcloud synchronisiert werden kann.</string>
+    <string>To sync your Desktop with Nextcloud.</string>
     <key>NSDocumentsFolderUsageDescription</key>
-    <string>Damit Ordner in „Dokumente“ mit Nextcloud synchronisiert werden können.</string>
+    <string>To sync folders in Documents with Nextcloud.</string>
     <key>NSDownloadsFolderUsageDescription</key>
-    <string>Damit Ordner in „Downloads“ mit Nextcloud synchronisiert werden können.</string>
+    <string>To sync folders in Downloads with Nextcloud.</string>
 </dict>
 </plist>

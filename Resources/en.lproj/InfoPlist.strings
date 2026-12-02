@@ -1,0 +1,3 @@
+"NSDesktopFolderUsageDescription" = "To sync your Desktop with Nextcloud.";
+"NSDocumentsFolderUsageDescription" = "To sync folders in Documents with Nextcloud.";
+"NSDownloadsFolderUsageDescription" = "To sync folders in Downloads with Nextcloud.";
