@@ -65,10 +65,14 @@ struct SyncJob {
         var (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: !pair.initialized), env: env)
         log += out
 
-        // bisync lost its state (e.g. interrupted run) → merge both sides again.
-        // --resync never deletes anything; at worst a deleted file comes back.
+        // Merge both sides again (--resync never deletes anything) when
+        // - bisync lost its state (e.g. interrupted run), or
+        // - the previous listing was empty: bisync refuses to sync from an
+        //   empty listing as a safety measure, which happens for every new,
+        //   still empty folder. With nothing listed there is nothing to delete.
         if code != 0, pair.initialized,
-           out.contains("Must run --resync") || out.contains("cannot find prior") {
+           out.contains("Must run --resync") || out.contains("cannot find prior")
+            || out.lowercased().contains("empty prior") {
             (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env)
             log += "\n--- automatic resync ---\n" + out
         }
@@ -99,6 +103,7 @@ struct SyncJob {
             "--exclude", "Icon\r",
             "--exclude", "~$*",
             "--exclude", ".~lock.*#",
+            "--color", "NEVER",
             "-v",
         ]
         if resync { args += ["--resync", "--resync-mode", "newer"] }
@@ -157,12 +162,15 @@ struct SyncJob {
             return "Kein Zugriff auf den Ordner – Datenschutz-Einstellungen prüfen"
         }
         let lines = output.split(separator: "\n").map(String.init)
-        let line = lines.last(where: { $0.contains("ERROR") || $0.contains("CRITICAL") })
+        let line = lines.last(where: { $0.contains("critical error") })
+            ?? lines.first(where: { $0.contains("ERROR") || $0.contains("CRITICAL") })
             ?? lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
             ?? "Unbekannter Fehler"
-        var cleaned = line.replacingOccurrences(
+        var cleaned = line.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(
             of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+\s*:\s*"#,
             with: "", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: "Bisync critical error: ", with: "")
         if cleaned.count > 160 { cleaned = String(cleaned.prefix(160)) + "…" }
         return cleaned
     }
