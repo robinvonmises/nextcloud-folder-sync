@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let state = AppState.shared
             self.statusBar = StatusBarController(state: state)
             state.start()
+            ConflictCenter.shared.scheduleScan(now: true)
             Updater.shared.start()
             if !state.isConfigured || state.pairs.isEmpty {
                 SettingsWindow.show()
@@ -60,6 +61,8 @@ enum SettingsWindow {
 struct MenuPanel: View {
     @ObservedObject var state: AppState
     @ObservedObject private var updater = Updater.shared
+    @ObservedObject private var activity = ActivityLog.shared
+    @ObservedObject private var conflicts = ConflictCenter.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -80,11 +83,57 @@ struct MenuPanel: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(state.pairs) { pair in
                             PanelPairRow(pair: pair, state: state)
+                                .contextMenu {
+                                    Button(pair.paused ? L("Resume this folder") : L("Pause this folder")) {
+                                        state.setPaused(pair.id, !pair.paused)
+                                    }
+                                    Button("Sync now") { state.requestSync(pair.id) }
+                                    Divider()
+                                    Button("Show in Finder") {
+                                        NSWorkspace.shared.open(URL(fileURLWithPath: pair.localPath, isDirectory: true))
+                                    }
+                                    if let url = state.webURL(for: pair) {
+                                        Button("Open in Nextcloud") { NSWorkspace.shared.open(url) }
+                                    }
+                                }
                         }
                     }
                 }
                 .frame(maxHeight: 420)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !conflicts.items.isEmpty {
+                Divider()
+                Button { ConflictsWindow.show() } label: {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(conflicts.items.count == 1
+                             ? L("1 conflict")
+                             : String(format: L("%lld conflicts"), conflicts.items.count))
+                            .font(.callout)
+                        Spacer()
+                        Text("Resolve …").font(.caption).foregroundStyle(.blue)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !activity.items.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Recently synced").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Clear") { activity.clear() }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                    }
+                    ForEach(activity.items.prefix(6)) { item in
+                        RecentRow(item: item)
+                    }
+                }
             }
 
             if let release = updater.available, !updater.autoInstall {
@@ -101,7 +150,28 @@ struct MenuPanel: View {
             Divider()
             HStack {
                 Button { state.syncAll() } label: { Label("Sync now", systemImage: "arrow.clockwise") }
+                    .disabled(!state.isConfigured || state.pairs.isEmpty || state.isGloballyPaused)
+                if state.isGloballyPaused {
+                    Button { state.resumeAll() } label: { Label("Resume", systemImage: "play.fill") }
+                } else {
+                    Menu {
+                        Button("For 1 hour") { state.pauseAll(until: Date().addingTimeInterval(3600)) }
+                        Button("For 3 hours") { state.pauseAll(until: Date().addingTimeInterval(3 * 3600)) }
+                        Button("Until tomorrow morning") {
+                            let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                            let morning = Calendar.current.date(bySettingHour: 7, minute: 0, second: 0, of: tomorrow)
+                            state.pauseAll(until: morning)
+                        }
+                        Divider()
+                        Button("Until I resume") { state.pauseAll(until: nil) }
+                    } label: {
+                        Label("Pause", systemImage: "pause.fill")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                     .disabled(!state.isConfigured || state.pairs.isEmpty)
+                }
                 Spacer()
                 Button { SettingsWindow.show() } label: { Image(systemName: "gearshape") }
                     .help("Settings …")

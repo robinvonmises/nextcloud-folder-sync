@@ -21,6 +21,8 @@ struct SyncJob {
     var applyEmpty = false
     /// Live transfer statistics, called about once per second from a background thread.
     var onProgress: ((SyncProgress) -> Void)? = nil
+    /// Files that were uploaded, downloaded or deleted in this run.
+    var onActivity: (([Activity]) -> Void)? = nil
 
     static var rclonePath: String {
         Bundle.main.path(forResource: "rclone", ofType: nil) ?? "/opt/homebrew/bin/rclone"
@@ -43,6 +45,8 @@ struct SyncJob {
     }
 
     func run() -> SyncResult {
+        var log = ""
+        defer { onActivity?(Self.parseActivity(log, pair: pair)) }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: pair.localPath, isDirectory: &isDir), isDir.boolValue else {
             return .failure(L("Local folder not found"), needsForce: false)
@@ -60,7 +64,6 @@ struct SyncJob {
         env["RCLONE_CONFIG_NC_PASS"] = obscured
 
         let remote = "nc:" + pair.remotePath
-        var log = ""
 
         if !pair.initialized {
             let (code, out) = Self.rclone(["mkdir", remote], env: env)
@@ -161,6 +164,41 @@ struct SyncJob {
         if resync { args += ["--resync", "--resync-mode", "newer"] }
         if force { args.append("--force") }
         return args
+    }
+
+    /// Reads bisync's "Queue copy/delete" lines, e.g.
+    /// "- Path1    Queue copy to Path2    - Reports/a.pdf".
+    static func parseActivity(_ log: String, pair: SyncPair) -> [Activity] {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"- Path([12])\s+Queue (copy to Path[12]|delete)\s+- (.+)$"#) else { return [] }
+        var result: [Activity] = []
+        var seen = Set<String>()
+        let now = Date()
+        for line in log.split(separator: "\n") {
+            let text = String(line)
+            let range = NSRange(text.startIndex..., in: text)
+            guard let m = regex.firstMatch(in: text, range: range),
+                  let side = Range(m.range(at: 1), in: text),
+                  let action = Range(m.range(at: 2), in: text),
+                  let file = Range(m.range(at: 3), in: text) else { continue }
+            var path = String(text[file]).trimmingCharacters(in: .whitespaces)
+            if path.hasPrefix(pair.localPath + "/") {
+                path = String(path.dropFirst(pair.localPath.count + 1))
+            } else if let r = path.range(of: ":" + pair.remotePath + "/") {
+                path = String(path[r.upperBound...])
+            }
+            let kind: Activity.Kind
+            switch (text[side], text[action]) {
+            case (_, "copy to Path2"): kind = .upload
+            case (_, "copy to Path1"): kind = .download
+            case ("1", _): kind = .deletedLocal
+            default: kind = .deletedRemote
+            }
+            guard seen.insert(kind.rawValue + path).inserted else { continue }
+            result.append(Activity(pairID: pair.id, folder: pair.displayName, localRoot: pair.localPath,
+                                   path: path, kind: kind, date: now))
+        }
+        return result
     }
 
     /// Built-in and user exclusions, shared by bisync and sync.

@@ -216,6 +216,11 @@ private struct PairRow: View {
             Button(action: onEditExcludes) { Image(systemName: "line.3.horizontal.decrease.circle") }
                 .buttonStyle(.borderless)
                 .help("Exclude subfolders or files")
+            Button { state.setPaused(pair.id, !pair.paused) } label: {
+                Image(systemName: pair.paused ? "play.circle" : "pause.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(pair.paused ? L("Resume this folder") : L("Pause this folder"))
             Button { state.requestSync(pair.id) } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
                 .help("Sync now")

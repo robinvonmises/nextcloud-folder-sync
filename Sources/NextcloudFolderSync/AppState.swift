@@ -14,6 +14,8 @@ struct SyncPair: Codable, Identifiable, Equatable {
     /// "/sub/folder/" = folder, "/sub/file.ext" = file (both relative to the pair root),
     /// anything else = rclone glob pattern matched anywhere, e.g. "*.tmp".
     var excludes: [String] = []
+    /// Paused individually (independent of the global pause).
+    var paused = false
 
     var displayName: String { (localPath as NSString).lastPathComponent }
 
@@ -30,6 +32,7 @@ struct SyncPair: Codable, Identifiable, Equatable {
         remotePath = try c.decode(String.self, forKey: .remotePath)
         initialized = try c.decodeIfPresent(Bool.self, forKey: .initialized) ?? false
         excludes = try c.decodeIfPresent([String].self, forKey: .excludes) ?? []
+        paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
     }
 
     /// True if a local path (absolute, symlinks resolved) is excluded, used to
@@ -81,6 +84,11 @@ final class AppState: ObservableObject {
     /// Apply large deletions and emptied folders without asking.
     /// Everything stays recoverable: Nextcloud keeps a trash bin, and local
     /// files of an emptied folder go to the macOS Trash.
+    /// Global pause: nil = running, .distantFuture = until resumed.
+    @Published private(set) var pausedUntil: Date? {
+        didSet { defaults.set(pausedUntil, forKey: "pausedUntil") }
+    }
+
     @Published var autoApplyDeletions: Bool {
         didSet { defaults.set(autoApplyDeletions, forKey: "autoApplyDeletions") }
     }
@@ -114,6 +122,7 @@ final class AppState: ObservableObject {
         }
         password = CredentialStore.load()
         autoApplyDeletions = defaults.object(forKey: "autoApplyDeletions") as? Bool ?? true
+        pausedUntil = defaults.object(forKey: "pausedUntil") as? Date
         // Built-in filters changed (app libraries are no longer skipped):
         // merge every folder once more so nothing turns into a conflict copy.
         if defaults.integer(forKey: "filterVersion") < 3 {
@@ -302,6 +311,7 @@ final class AppState: ObservableObject {
     }
 
     private func pollRemote() {
+        if let until = pausedUntil, until <= Date() { resumeAll() }
         guard isConfigured, let base = davBase, let pw = password else { return }
         let user = username
         for pair in pairs where pair.initialized && !running.contains(pair.id) {
@@ -336,6 +346,7 @@ final class AppState: ObservableObject {
     func requestSync(_ id: UUID, force: Bool = false, applyEmpty: Bool = false, silent: Bool = false) {
         guard isConfigured, let base = davBase, let pw = password,
               let pair = pairs.first(where: { $0.id == id }) else { return }
+        if isPaused(id) { return }
         // A visible request always wins over a silent background check.
         if silent {
             if !running.contains(id), !queued.contains(id) { silentIDs.insert(id) }
@@ -363,6 +374,9 @@ final class AppState: ObservableObject {
         job.applyEmpty = applyEmptyNext.remove(id) != nil || autoApplyDeletions
         job.onProgress = { snapshot in
             Task { @MainActor [weak self] in self?.updateProgress(id, snapshot) }
+        }
+        job.onActivity = { items in
+            Task { @MainActor in ActivityLog.shared.add(items) }
         }
         Task {
             let result = await Task.detached(priority: .utility) { job.run() }.value
@@ -395,6 +409,7 @@ final class AppState: ObservableObject {
             needsForce.remove(id)
             emptySide[id] = nil
             refreshEtag(id)
+            ConflictCenter.shared.scheduleScan()
         case .failure(let message, let force):
             status[id] = .error(message)
             if force { needsForce.insert(id) }
@@ -416,10 +431,48 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: Pause
+
+    var isGloballyPaused: Bool {
+        guard let until = pausedUntil else { return false }
+        return until > Date()
+    }
+
+    func isPaused(_ id: UUID) -> Bool {
+        isGloballyPaused || (pairs.first(where: { $0.id == id })?.paused ?? false)
+    }
+
+    /// `until` nil = until resumed. A sync that is already running finishes first.
+    func pauseAll(until: Date?) {
+        pausedUntil = until ?? .distantFuture
+        queued.removeAll()
+    }
+
+    func resumeAll() {
+        pausedUntil = nil
+        syncAll()
+    }
+
+    func setPaused(_ id: UUID, _ paused: Bool) {
+        guard let index = pairs.firstIndex(where: { $0.id == id }) else { return }
+        pairs[index].paused = paused
+        savePairs()
+        if paused {
+            queued.removeAll { $0 == id }
+        } else {
+            requestSync(id)
+        }
+    }
+
+    private func showsPaused(_ id: UUID) -> Bool {
+        isPaused(id) && !running.contains(id)
+    }
+
     // MARK: Presentation
 
     var menuIcon: String {
         if !isConfigured || pairs.isEmpty { return "icloud.slash" }
+        if isGloballyPaused { return "pause.circle" }
         let values = pairs.map { status[$0.id] ?? .idle }
         if values.contains(where: { if case .error = $0 { return true } else { return false } }) {
             return "exclamationmark.icloud"
@@ -431,6 +484,9 @@ final class AppState: ObservableObject {
     var summary: String {
         if !isConfigured { return L("Not set up") }
         if pairs.isEmpty { return L("No folders selected") }
+        if let until = pausedUntil, isGloballyPaused {
+            return until == .distantFuture ? L("Paused") : String(format: L("Paused until %@"), Self.format(until))
+        }
         let values = pairs.map { status[$0.id] ?? .idle }
         let errors = values.filter { if case .error = $0 { return true } else { return false } }.count
         if errors > 0 { return errors == 1 ? L("1 folder with a problem") : String(format: L("%lld folders with problems"), errors) }
@@ -439,6 +495,7 @@ final class AppState: ObservableObject {
     }
 
     func statusText(_ id: UUID) -> String {
+        if showsPaused(id) { return L("Paused") }
         switch status[id] ?? .idle {
         case .idle: return L("Waiting")
         case .syncing:
@@ -452,6 +509,7 @@ final class AppState: ObservableObject {
     }
 
     func symbol(for id: UUID) -> String {
+        if showsPaused(id) { return "pause.circle.fill" }
         switch status[id] ?? .idle {
         case .idle: return "clock"
         case .syncing: return "arrow.triangle.2.circlepath"
@@ -461,6 +519,7 @@ final class AppState: ObservableObject {
     }
 
     func color(for id: UUID) -> Color {
+        if showsPaused(id) { return .secondary }
         switch status[id] ?? .idle {
         case .idle: return .secondary
         case .syncing: return .blue
@@ -495,7 +554,7 @@ final class AppState: ObservableObject {
         return parts.joined(separator: " · ")
     }
 
-    private static func format(_ date: Date) -> String {
+    static func format(_ date: Date) -> String {
         let f = DateFormatter()
         if Calendar.current.isDateInToday(date) {
             f.dateStyle = .none
