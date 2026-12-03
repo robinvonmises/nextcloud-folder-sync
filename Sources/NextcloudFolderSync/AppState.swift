@@ -167,6 +167,17 @@ final class AppState: ObservableObject {
     var hasPassword: Bool { !(password ?? "").isEmpty }
 
     /// https://host/remote.php/dav/files/<user>
+    /// Folder of a pair in the Nextcloud web interface.
+    func webURL(for pair: SyncPair) -> URL? {
+        guard let dav = davBase?.absoluteString,
+              let range = dav.range(of: "/remote.php/") else { return nil }
+        let server = String(dav[..<range.lowerBound])
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#")
+        let dir = ("/" + pair.remotePath).addingPercentEncoding(withAllowedCharacters: allowed) ?? "/"
+        return URL(string: server + "/apps/files/files?dir=" + dir)
+    }
+
     var davBase: URL? {
         var s = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, !username.isEmpty else { return nil }

@@ -94,3 +94,5 @@
 "Update failed: %@" = "Update fehlgeschlagen: %@";
 "Build %lld is available" = "Build %lld ist verfügbar";
 "Install" = "Installieren";
+"Show in Finder" = "Im Finder zeigen";
+"Open in Nextcloud" = "In Nextcloud öffnen";

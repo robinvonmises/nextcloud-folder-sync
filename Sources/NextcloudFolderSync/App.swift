@@ -177,7 +177,13 @@ private struct PanelPairRow: View {
                 Image(systemName: state.symbol(for: pair.id))
                     .foregroundStyle(state.color(for: pair.id))
                     .frame(width: 16)
-                Text(verbatim: pair.displayName).fontWeight(.medium)
+                Button {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: pair.localPath, isDirectory: true))
+                } label: {
+                    Text(verbatim: pair.displayName).fontWeight(.medium)
+                }
+                .buttonStyle(.plain)
+                .help("Show in Finder")
                 Spacer()
                 if progress == nil && !isError {
                     Text(verbatim: state.statusText(pair.id))
@@ -185,6 +191,14 @@ private struct PanelPairRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                }
+                if let url = state.webURL(for: pair) {
+                    Button { NSWorkspace.shared.open(url) } label: {
+                        Image(systemName: "globe")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Open in Nextcloud")
                 }
             }
             if let p = progress {
