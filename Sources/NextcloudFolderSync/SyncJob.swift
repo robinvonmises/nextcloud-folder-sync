@@ -134,7 +134,7 @@ struct SyncJob {
         if lower.contains("429") || lower.contains("too many requests") {
             return .retryLater(L("Server is busy (429) – retrying in a minute"))
         }
-        if isNetworkError(lower) {
+        if Self.isNetworkError(lower) {
             return .retryLater(L("Server not reachable – retrying in a minute"))
         }
         if lower.contains("operation not permitted") {
