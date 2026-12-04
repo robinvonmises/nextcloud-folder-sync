@@ -310,9 +310,21 @@ private struct PanelPairRow: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                if state.statusText(pair.id) == L("No access to the folder – check Privacy & Security settings") {
-                    Button("Open System Settings") { FullDiskAccess.openSettings() }
-                        .controlSize(.small)
+                if let item = state.blocked[pair.id] {
+                    HStack(spacing: 6) {
+                        if item.canExclude {
+                            Button("Exclude from sync") { state.excludeBlocked(pair.id) }
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting(
+                                    [URL(fileURLWithPath: pair.localPath + (item.path ?? ""))])
+                            }
+                        }
+                        if item.needsSettings {
+                            Button("Open System Settings") { FullDiskAccess.openSettings() }
+                        }
+                        Button("Show log") { NSWorkspace.shared.open(SyncLog.dir) }
+                    }
+                    .controlSize(.small)
                 }
             }
         }

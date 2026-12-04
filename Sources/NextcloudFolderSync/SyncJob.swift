@@ -8,6 +8,10 @@ enum SyncResult {
     /// One side was emptied completely. bisync refuses that as a safety measure,
     /// so the user has to confirm. `local` = the folder on this Mac is the empty one.
     case emptySide(local: Bool)
+    /// macOS refused access ("operation not permitted"). `path` is the item
+    /// rclone could not read or write, relative to the pair root ("" = the
+    /// folder itself, nil = unknown).
+    case noAccess(path: String?, reason: String)
 }
 
 /// One run of `rclone bisync` for one folder pair. Runs off the main thread.
@@ -70,7 +74,7 @@ struct SyncJob {
             log += out
             if code != 0 {
                 SyncLog.write(log, pair: pair)
-                return Self.failure(from: out)
+                return failure(from: out)
             }
         }
 
@@ -104,23 +108,23 @@ struct SyncJob {
                 // Deleted files remain in the Nextcloud trash bin.
                 let (c, o) = Self.rclone(["sync", pair.localPath, remote, "--color", "NEVER", "-v", "--use-json-log", "--stats", "1s"] + filterArgs(), env: env, onStats: onProgress)
                 log += "\n--- empty Nextcloud folder (confirmed) ---\n" + o
-                if c != 0 { SyncLog.write(log, pair: pair); return Self.failure(from: o) }
+                if c != 0 { SyncLog.write(log, pair: pair); return failure(from: o) }
             } else {
                 log += "\n--- move local files to Trash (confirmed) ---\n" + trashLocalContents()
             }
             (code, out) = Self.rclone(bisyncArgs(remote: remote, resync: true), env: env, onStats: onProgress)
             log += "\n--- resync ---\n" + out
             SyncLog.write(log, pair: pair)
-            return code == 0 ? .success : Self.failure(from: out)
+            return code == 0 ? .success : failure(from: out)
         }
 
         if out.contains("too many deletes") {
             return .failure(L("Safety stop: unusually many deletions"), needsForce: true)
         }
-        return Self.failure(from: out)
+        return failure(from: out)
     }
 
-    static func failure(from output: String) -> SyncResult {
+    func failure(from output: String) -> SyncResult {
         let lower = output.lowercased()
         // Another rclone still holds the lock (e.g. from before an app restart);
         // the lock expires by itself after --max-lock.
@@ -133,7 +137,44 @@ struct SyncJob {
         if isNetworkError(lower) {
             return .retryLater(L("Server not reachable – retrying in a minute"))
         }
-        return .failure(summarize(output), needsForce: false)
+        if lower.contains("operation not permitted") {
+            let path = Self.blockedPath(in: output, root: pair.localPath)
+            return .noAccess(path: path, reason: Self.accessReason(path: path, root: pair.localPath))
+        }
+        return .failure(Self.summarize(output), needsForce: false)
+    }
+
+    /// Finds the item behind the first "operation not permitted" in rclone's output,
+    /// relative to the pair root.
+    static func blockedPath(in output: String, root: String) -> String? {
+        let roots = Set([root, AppState.realPath(root)].map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 })
+        let lines = output.split(separator: "\n").map(String.init)
+            .filter { $0.lowercased().contains("operation not permitted") }
+        for line in lines {
+            for r in roots {
+                // rclone: "... open /Users/x/Music/a/b.m4a: operation not permitted"
+                let pattern = "(" + NSRegularExpression.escapedPattern(for: r)
+                    + #"(?:/[^"\n]*?)?)"?:\s*operation not permitted"#
+                guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+                      let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                      let range = Range(match.range(at: 1), in: line) else { continue }
+                return String(line[range].dropFirst(r.count))   // "" or "/sub/file"
+            }
+        }
+        return nil
+    }
+
+    /// Why macOS refused access to an item, checked in this process.
+    static func accessReason(path: String?, root: String) -> String {
+        guard let rel = path else { return "unknown" }
+        let full = root + rel
+        var st = stat()
+        if lstat(full, &st) == 0 {
+            if st.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE) != 0 { return "locked" }
+            if st.st_uid != getuid() && access(full, R_OK) != 0 { return "owner" }
+        }
+        if !FullDiskAccess.granted { return "tcc" }
+        return rel.isEmpty ? "tcc-root" : "protected"
     }
 
     static func isNetworkError(_ lower: String) -> Bool {

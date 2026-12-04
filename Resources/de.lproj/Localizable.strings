@@ -123,3 +123,12 @@
 "Keep newer" = "Neuere behalten";
 "Keep older" = "Ältere behalten";
 "Keep both" = "Beide behalten";
+
+/* 0.1.4: Zugriffsfehler mit genauer Datei */
+"macOS denies access to this folder although Full Disk Access is granted. Remove the app under Full Disk Access and add it again." = "macOS verweigert den Zugriff auf diesen Ordner, obwohl Festplattenvollzugriff erteilt ist. App unter Festplattenvollzugriff entfernen und neu hinzufügen.";
+"No access to “%@”: the item is locked (Finder → Get Info → Locked)." = "Kein Zugriff auf „%@“: Das Objekt ist geschützt (Finder → Informationen → Geschützt).";
+"No access to “%@”: it belongs to another user." = "Kein Zugriff auf „%@“: Es gehört einem anderen Benutzer.";
+"No access to “%@”: macOS protects this item. Exclude it from syncing?" = "Kein Zugriff auf „%@“: macOS schützt dieses Objekt. Vom Sync ausschließen?";
+"No access to an item in this folder – see the log for details." = "Kein Zugriff auf ein Objekt in diesem Ordner – Details im Protokoll.";
+"Exclude from sync" = "Vom Sync ausschließen";
+"Show log" = "Protokoll anzeigen";

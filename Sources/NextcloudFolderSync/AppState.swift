@@ -57,6 +57,34 @@ struct SyncPair: Codable, Identifiable, Equatable {
     }
 }
 
+struct BlockedItem: Equatable {
+    /// Relative to the pair root, "" = the folder itself, nil = unknown.
+    var path: String?
+    /// "tcc", "tcc-root", "locked", "owner", "protected" or "unknown".
+    var reason: String
+
+    var message: String {
+        let name = (path ?? "").split(separator: "/").joined(separator: "/")
+        switch reason {
+        case "tcc":
+            return L("No access to the folder – check Privacy & Security settings")
+        case "tcc-root":
+            return L("macOS denies access to this folder although Full Disk Access is granted. Remove the app under Full Disk Access and add it again.")
+        case "locked":
+            return String(format: L("No access to “%@”: the item is locked (Finder → Get Info → Locked)."), name)
+        case "owner":
+            return String(format: L("No access to “%@”: it belongs to another user."), name)
+        case "protected":
+            return String(format: L("No access to “%@”: macOS protects this item. Exclude it from syncing?"), name)
+        default:
+            return L("No access to an item in this folder – see the log for details.")
+        }
+    }
+
+    var needsSettings: Bool { reason == "tcc" || reason == "tcc-root" }
+    var canExclude: Bool { !(path ?? "").isEmpty }
+}
+
 enum PairStatus: Equatable {
     case idle
     case syncing
@@ -73,6 +101,8 @@ final class AppState: ObservableObject {
     @Published private(set) var pairs: [SyncPair]
     @Published private(set) var status: [UUID: PairStatus] = [:]
     @Published private(set) var needsForce: Set<UUID> = []
+    /// Item macOS refused access to in the last run, per pair.
+    @Published private(set) var blocked: [UUID: BlockedItem] = [:]
     /// Pairs where one side was emptied; value true = the local folder is empty.
     @Published private(set) var emptySide: [UUID: Bool] = [:]
     /// Live transfer statistics of running syncs.
@@ -266,6 +296,18 @@ final class AppState: ObservableObject {
         requestSync(id)
     }
 
+    /// Adds the item macOS refused access to as an exclusion of its pair.
+    func excludeBlocked(_ id: UUID) {
+        guard let pair = pairs.first(where: { $0.id == id }),
+              let rel = blocked[id]?.path, !rel.isEmpty else { return }
+        var isDir: ObjCBool = false
+        FileManager.default.fileExists(atPath: pair.localPath + rel, isDirectory: &isDir)
+        let entry = isDir.boolValue ? rel + "/" : rel
+        guard !pair.excludes.contains(entry) else { return }
+        blocked[id] = nil
+        setExcludes(id, pair.excludes + [entry])
+    }
+
     func containsPair(local: String) -> Bool {
         let real = Self.realPath(local)
         return pairs.contains { Self.realPath($0.localPath) == real }
@@ -408,6 +450,7 @@ final class AppState: ObservableObject {
             if case .ok = status[id] ?? .idle, wasSilent {} else { status[id] = .ok(Date()) }
             needsForce.remove(id)
             emptySide[id] = nil
+            blocked[id] = nil
             refreshEtag(id)
             ConflictCenter.shared.scheduleScan()
         case .failure(let message, let force):
@@ -418,6 +461,10 @@ final class AppState: ObservableObject {
             status[id] = .error(local
                 ? L("The folder on this Mac is empty. Empty it in Nextcloud too?")
                 : L("The folder in Nextcloud is empty. Empty it on this Mac too?"))
+        case .noAccess(let path, let reason):
+            let item = BlockedItem(path: path, reason: reason)
+            blocked[id] = item
+            status[id] = .error(item.message)
         case .retryLater(let message):
             status[id] = .error(message)
             scheduleSync(id, delay: 60)
